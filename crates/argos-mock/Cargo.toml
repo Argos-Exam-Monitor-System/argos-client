@@ -1,0 +1,14 @@
+[package]
+name = "argos-mock"
+description = "Servidor de mentira com as rotas da API, para testar o cliente sem o backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
