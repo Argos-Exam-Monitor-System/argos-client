@@ -6,7 +6,7 @@ use argos_common::Classification;
 
 /// Item da blacklist vira alerta; qualquer outro achado vira registro (RN-13).
 pub fn classify(on_blacklist: bool) -> Classification {
-    if on_blacklist {
+    if on_blacklist == true {
         Classification::Alert
     } else {
         Classification::Record
