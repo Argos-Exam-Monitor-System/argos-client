@@ -1,0 +1,17 @@
+[package]
+name = "argos-collectors"
+description = "Modos de coleta (Processos, Janelas, Navegador...), cada um atrás de uma trait"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+
+# Só entram quando compila no Windows (NFR-12)
+[target.'cfg(windows)'.dependencies]
+sysinfo.workspace = true
+
+[lints]
+workspace = true
