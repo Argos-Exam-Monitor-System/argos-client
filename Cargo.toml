@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+
+# Catálogo de dependências. As comentadas foram combinadas no planejamento,
+# mas nenhum crate usa ainda: descomente quando a tarefa indicada precisar.
+[workspace.dependencies]
+# --- Nossos próprios crates ---
+argos-common     = { path = "crates/argos-common" }
+argos-rules      = { path = "crates/argos-rules" }
+argos-collectors = { path = "crates/argos-collectors" }
+
+# --- Erros ---
+thiserror = "2.0.21"
+
+# --- Contrato e criptografia (argos-common) ---
+# serde      = { version = "1.0.229", features = ["derive"] }        # T16, T24
+# serde_json = "1.0.154"                                             # T16, T24
+# hmac       = "0.13.0"                                              # T16
+# sha2       = "0.11.3"                                              # T16, T25
+# hex        = "0.4.3"                                               # T16
+# uuid       = { version = "1.29.3", features = ["v4", "serde"] }    # T24, T25
+
+# --- Rede (argos-client e argos-mock) ---
+tokio = { version = "1.54.1", features = ["full"] }
+axum  = "0.8.9"
+# reqwest = { version = "0.13.5", features = ["json"] }              # T10, T24
+# oauth2  = "5.0.0"                                                  # T10
+
+# --- Fila local (argos-client) ---
+# rusqlite    = { version = "0.43.0", features = ["bundled"] }       # T24
+# machine-uid = "0.6.0"                                              # T24
+
+# --- Windows: coleta, print e bandeja ---
+sysinfo = "0.40.5"
+# windows      = "0.101.0"                                           # T11, T18, T32
+# uiautomation = "0.25.3"                                            # T11, T18
+# xcap         = "0.9.11"                                            # T25
+# image        = { version = "0.25.10", default-features = false, features = ["jpeg"] }  # T25
+# tray-icon    = "0.27.0"                                            # T10
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+# O cliente não pode cair no meio da prova: nada de unwrap/expect fora dos testes.
+unwrap_used = "warn"
+expect_used = "warn"
