@@ -1,0 +1,12 @@
+[package]
+name = "argos-common"
+description = "Tipos do contrato com a API, HMAC encadeado e SHA-256 dos prints"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

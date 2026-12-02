@@ -1,0 +1,12 @@
+[package]
+name = "argos-provoker"
+description = "Simula as colas numa máquina de teste para conferir cada modo do cliente"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

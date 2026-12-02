@@ -1,0 +1,50 @@
+//! Os "olhos" do cliente. Cada modo de coleta é uma trait; a implementação
+//! que conversa com o Windows fica em `win` e só existe no Windows (NFR-12).
+
+/// Um programa rodando na máquina, do jeito que o coletor viu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub name: String,
+}
+
+/// Falha de um coletor (o sistema não respondeu, faltou permissão...).
+#[derive(Debug, thiserror::Error)]
+#[error("falha na coleta: {0}")]
+pub struct CollectError(pub String);
+
+/// Modo Processos: quem souber listar os programas abertos implementa isto.
+pub trait ProcessCollector {
+    fn list(&self) -> Result<Vec<ProcessInfo>, CollectError>;
+}
+
+#[cfg(windows)]
+mod win;
+
+#[cfg(windows)]
+pub use win::WindowsProcesses;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Coletor de mentira, para testar sem depender do sistema.
+    struct FakeProcesses(Vec<ProcessInfo>);
+
+    impl ProcessCollector for FakeProcesses {
+        fn list(&self) -> Result<Vec<ProcessInfo>, CollectError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn fake_collector_returns_what_it_was_given() {
+        let chrome = ProcessInfo {
+            pid: 42,
+            name: "chrome.exe".to_string(),
+        };
+        let collector = FakeProcesses(vec![chrome.clone()]);
+
+        assert_eq!(collector.list().unwrap(), vec![chrome]);
+    }
+}
