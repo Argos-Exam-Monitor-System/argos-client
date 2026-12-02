@@ -1,0 +1,5 @@
+# Regras do `cargo fmt`. O resto segue o padrão do Rust.
+style_edition = "2024"
+max_width = 100
+use_field_init_shorthand = true
+use_try_shorthand = true

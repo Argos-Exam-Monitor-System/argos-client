@@ -1,0 +1,15 @@
+[package]
+name = "argos-client"
+description = "Cliente ARGOS: o executável que roda na máquina do aluno"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+argos-common.workspace = true
+argos-rules.workspace = true
+argos-collectors.workspace = true
+
+[lints]
+workspace = true
