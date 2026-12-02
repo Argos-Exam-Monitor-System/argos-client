@@ -65,6 +65,18 @@ cargo clippy --workspace --all-targets -- -D warnings  # análise estática; avi
 cargo test --workspace                                 # testes
 ```
 
+O CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) roda esses mesmos três comandos no
+`windows-latest` em todo PR para `develop` ou `main`, e mede a cobertura dos testes. Se algum
+falhar, o PR não pode ser integrado. O relatório de cobertura fica no artefato `cobertura` da
+execução (aba *Actions*); o resumo aparece na própria página da execução.
+
+Para ver a cobertura na sua máquina (instale uma vez com `cargo install cargo-llvm-cov` e
+`rustup component add llvm-tools`):
+
+```powershell
+cargo llvm-cov --workspace --open    # roda os testes e abre o relatório HTML no navegador
+```
+
 Regras que o projeto segue:
 
 - `unwrap()` e `expect()` só nos testes: o cliente não pode cair no meio da prova. Use `?` e
