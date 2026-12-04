@@ -19,6 +19,7 @@ impl ProcessCollector for WindowsProcesses {
             .map(|(pid, process)| ProcessInfo {
                 pid: pid.as_u32(),
                 name: process.name().to_string_lossy().into_owned(),
+                parent_pid: process.parent().map(|parent| parent.as_u32()),
             })
             .collect();
 

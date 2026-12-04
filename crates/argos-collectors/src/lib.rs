@@ -6,6 +6,7 @@
 pub struct ProcessInfo {
     pub pid: u32,
     pub name: String,
+    pub parent_pid: Option<u32>,
 }
 
 /// Falha de um coletor (o sistema não respondeu, faltou permissão...).
@@ -42,6 +43,7 @@ mod tests {
         let chrome = ProcessInfo {
             pid: 42,
             name: "chrome.exe".to_string(),
+            parent_pid: None,
         };
         let collector = FakeProcesses(vec![chrome.clone()]);
 
