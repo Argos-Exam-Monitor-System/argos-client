@@ -3,6 +3,7 @@
 //! login, bandeja e envio entram nas próximas tarefas (T10, T24).
 
 mod demo;
+mod session;
 
 #[cfg(windows)]
 fn main() {
