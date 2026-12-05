@@ -10,6 +10,27 @@ publish = false
 argos-common.workspace = true
 argos-rules.workspace = true
 argos-collectors.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+reqwest.workspace = true
+oauth2.workspace = true
+tokio.workspace = true
+axum.workspace = true
+askama.workspace = true
+
+# Bandeja e laço de mensagens do Windows (T10). Só no Windows (NFR-12).
+[target.'cfg(windows)'.dependencies]
+tray-icon.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+] }
 
 [lints]
 workspace = true

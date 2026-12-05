@@ -19,8 +19,9 @@ argos-collectors = { path = "crates/argos-collectors" }
 thiserror = "2.0.21"
 
 # --- Contrato e criptografia (argos-common) ---
-# serde      = { version = "1.0.229", features = ["derive"] }        # T16, T24
-# serde_json = "1.0.154"                                             # T16, T24
+serde      = { version = "1.0.229", features = ["derive"] }          # T10, T16, T24
+serde_json = "1.0.154"                                               # T10, T16, T24
+base64     = "0.22.1"                                                # T10 (ler as claims do token)
 # hmac       = "0.13.0"                                              # T16
 # sha2       = "0.11.3"                                              # T16, T25
 # hex        = "0.4.3"                                               # T16
@@ -29,8 +30,13 @@ thiserror = "2.0.21"
 # --- Rede (argos-client e argos-mock) ---
 tokio = { version = "1.54.1", features = ["full"] }
 axum  = "0.8.9"
-# reqwest = { version = "0.13.5", features = ["json"] }              # T10, T24
-# oauth2  = "5.0.0"                                                  # T10
+# Templates HTML das páginas locais, compilados no executável e com escape automático.
+askama = "0.16.1"                                                   # T10
+# TLS pelo SChannel do Windows (native-tls), sem o aws-lc-rs padrão do reqwest 0.13,
+# que pede cmake e nasm para compilar. O oauth2 entra sem o cliente HTTP próprio
+# (que puxaria o reqwest 0.12) e usa este reqwest por um adaptador no argos-client.
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json"] }  # T10, T24
+oauth2  = { version = "5.0.0", default-features = false }                                     # T10
 
 # --- Fila local (argos-client) ---
 # rusqlite    = { version = "0.43.0", features = ["bundled"] }       # T24
@@ -38,11 +44,11 @@ axum  = "0.8.9"
 
 # --- Windows: coleta, print e bandeja ---
 sysinfo = "0.40.5"
-# windows      = "0.101.0"                                           # T11, T18, T32
+windows      = "0.101.0"                                             # T10, T11, T18, T32
 # uiautomation = "0.25.3"                                            # T11, T18
 # xcap         = "0.9.11"                                            # T25
 # image        = { version = "0.25.10", default-features = false, features = ["jpeg"] }  # T25
-# tray-icon    = "0.27.0"                                            # T10
+tray-icon    = "0.27.0"                                              # T10
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
