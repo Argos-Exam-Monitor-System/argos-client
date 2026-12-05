@@ -3,6 +3,8 @@
 //! login, bandeja e envio entram nas próximas tarefas (T10, T24).
 
 mod demo;
+mod login;
+mod service_link;
 mod session;
 
 #[cfg(windows)]
