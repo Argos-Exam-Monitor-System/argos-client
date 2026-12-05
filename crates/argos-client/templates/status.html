@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="status{% if !in_exam %} waiting{% endif %}">
+<div class="eye" aria-hidden="true">{% include "brand/argos-olho.svg" %}</div>
+{% if in_exam %}<h1>Aprovado · prova em andamento</h1>
+<p>Boa prova. Pode fechar esta aba.</p>
+<p>O ARGOS segue na área de notificação, com o ícone colorido, até o fim da prova.</p>
+{% else %}<h1>Aguarde o professor</h1>
+<p>O professor confere você e este computador na Sala de espera. Esta página muda sozinha quando ele aprovar.</p>
+{% endif %}<div class="facts">
+{% if let Some(code) = session_code %}<p class="muted">Código da sessão <span class="code-chip">{{ code }}</span></p>
+{% endif %}{% if !in_exam %}<p class="muted">Nada é monitorado até a aprovação e o início da prova.</p>
+<p class="muted">Versão de desenvolvimento: o pedido de ingresso ainda não é enviado à API (T24).</p>
+{% endif %}</div>
+</section>
+{% endblock %}

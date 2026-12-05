@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% if let Some(secs) = f.refresh_secs %}<meta http-equiv="refresh" content="{{ secs }}">
+{% endif %}<title>{{ f.title }} · ARGOS</title>
+<link rel="icon" type="image/svg+xml" href="{{ f.base }}icon.svg">
+<style>
+{% include "style.css" %}
+</style>
+</head>
+<body>
+<main>
+<header class="top">
+<div class="brand">
+<div class="wordmark">{% include "brand/argos-logo.svg" %}</div>
+<div class="tagline">Monitoramento de provas</div>
+</div>
+{% if let Some(name) = f.name %}<div class="who"><span class="who-name">{{ name }}</span>{% if let Some(matricula) = f.matricula %}<span class="who-id">matrícula {{ matricula }}</span>{% endif %}</div>{% endif %}
+</header>
+<ol class="steps" aria-label="Etapas">
+{% for (label, state) in f.steps() %}<li class="{{ state }}"{% if state == "now" %} aria-current="step"{% endif %}><span class="dot" aria-hidden="true"></span>{{ label }}</li>
+{% endfor %}</ol>
+{% if f.login_expired %}<div class="alert" role="status">Seu login venceu. O ARGOS continua funcionando e guarda tudo; entre de novo quando puder. <a href="{{ f.base }}login">Entrar de novo</a></div>
+{% endif %}{% block content %}{% endblock %}
+</main>
+</body>
+</html>

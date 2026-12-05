@@ -1,0 +1,368 @@
+/* Páginas locais do cliente ARGOS, no padrão do logo kit e do design system ARGOS.
+   Cores: papiro #F2E6C9 (fundo), pergaminho #E6D2A3 (superfícies e filetes),
+   tinta #3A2716 (texto e pálpebras), tinta-suave #6E5438 (texto secundário),
+   laranja-queimado #C2581C (pupila, foco e etapa atual), ouro #EDC25A (selos).
+   Tipografia Outfit (do logo), com Segoe UI quando ela não está instalada;
+   nada é carregado de fora. Raios: 4px campos e selos, 8px botões e cartões. */
+:root {
+   --papiro: #F2E6C9;
+   --pergaminho: #E6D2A3;
+   --superficie: #EDDCB2;
+   --tinta: #3A2716;
+   --tinta-suave: #6E5438;
+   --laranja: #C2581C;
+   --ouro: #EDC25A;
+   --erro: #8A2E0A;
+}
+
+* {
+   box-sizing: border-box;
+}
+
+html {
+   background: var(--papiro);
+}
+
+body {
+   margin: 0;
+   color: var(--tinta);
+   font-family: Outfit, "Segoe UI", system-ui, sans-serif;
+   font-size: 18px;
+   line-height: 28px;
+}
+
+main {
+   max-width: 720px;
+   margin: 0 auto;
+   padding: 40px 24px 64px;
+   display: flex;
+   flex-direction: column;
+   gap: 24px;
+}
+
+a {
+   color: var(--laranja);
+}
+
+a:hover {
+   color: var(--tinta);
+}
+
+/* Cabeçalho: logo com a assinatura, e quem entrou. */
+.top {
+   display: flex;
+   align-items: flex-end;
+   justify-content: space-between;
+   gap: 16px;
+   flex-wrap: wrap;
+   padding-bottom: 20px;
+   border-bottom: 1px solid var(--pergaminho);
+}
+
+.brand {
+   display: flex;
+   flex-direction: column;
+   gap: 8px;
+}
+
+.wordmark svg {
+   display: block;
+   width: auto;
+   height: 36px;
+}
+
+.tagline {
+   font-size: 11px;
+   line-height: 14px;
+   font-weight: 500;
+   letter-spacing: .32em;
+   text-transform: uppercase;
+   color: var(--tinta-suave);
+}
+
+.who {
+   display: flex;
+   flex-direction: column;
+   align-items: flex-end;
+   font-size: 14px;
+   line-height: 20px;
+   color: var(--tinta-suave);
+   text-align: right;
+}
+
+.who-name {
+   color: var(--tinta);
+   font-weight: 500;
+}
+
+/* Etapas: a atual leva o ponto laranja da pupila. */
+ol.steps {
+   margin: 0;
+   padding: 0;
+   list-style: none;
+   display: grid;
+   grid-template-columns: repeat(4, minmax(0, 1fr));
+   gap: 8px;
+   font-size: 14px;
+   line-height: 20px;
+}
+
+ol.steps li {
+   display: flex;
+   align-items: center;
+   gap: 8px;
+   padding-top: 10px;
+   border-top: 3px solid var(--pergaminho);
+   color: var(--tinta-suave);
+}
+
+ol.steps .dot {
+   flex: none;
+   width: 10px;
+   height: 10px;
+   border-radius: 50%;
+   border: 2px solid var(--tinta-suave);
+}
+
+ol.steps li.done {
+   border-top-color: var(--tinta);
+   color: var(--tinta);
+}
+
+ol.steps li.done .dot {
+   background: var(--tinta);
+   border-color: var(--tinta);
+}
+
+ol.steps li.now {
+   border-top-color: var(--laranja);
+   color: var(--tinta);
+   font-weight: 600;
+}
+
+ol.steps li.now .dot {
+   background: var(--laranja);
+   border-color: var(--laranja);
+}
+
+@media (max-width: 560px) {
+   ol.steps {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+   }
+}
+
+h1 {
+   margin: 0;
+   font-size: 32px;
+   line-height: 40px;
+   font-weight: 500;
+}
+
+p {
+   margin: 0;
+   font-size: 16px;
+   line-height: 24px;
+}
+
+.muted {
+   font-size: 14px;
+   line-height: 20px;
+   color: var(--tinta-suave);
+}
+
+.card {
+   background: var(--superficie);
+   border: 1px solid var(--pergaminho);
+   border-radius: 8px;
+   padding: 24px;
+   display: grid;
+   grid-template-columns: repeat(2, minmax(0, 1fr));
+   gap: 20px 32px;
+   font-size: 16px;
+   line-height: 24px;
+}
+
+.card b {
+   display: block;
+   margin-bottom: 4px;
+   font-weight: 600;
+}
+
+@media (max-width: 600px) {
+   .card {
+      grid-template-columns: 1fr;
+   }
+}
+
+.badge {
+   align-self: flex-start;
+   background: var(--ouro);
+   color: var(--tinta);
+   border-radius: 4px;
+   padding: 2px 10px;
+   font-size: 13px;
+   line-height: 20px;
+   font-weight: 600;
+   letter-spacing: .04em;
+   text-transform: uppercase;
+}
+
+.alert {
+   border: 1px solid var(--laranja);
+   border-left-width: 1px;
+   background: var(--superficie);
+   border-radius: 8px;
+   padding: 16px 20px;
+   font-size: 15px;
+   line-height: 22px;
+}
+
+.actions {
+   display: flex;
+   gap: 12px;
+   flex-wrap: wrap;
+   align-items: center;
+}
+
+form {
+   margin: 0;
+}
+
+.btn {
+   font: inherit;
+   font-size: 16px;
+   line-height: 24px;
+   min-height: 48px;
+   padding: 0 24px;
+   border-radius: 8px;
+   display: inline-flex;
+   align-items: center;
+   text-decoration: none;
+   cursor: pointer;
+}
+
+.primary {
+   background: var(--tinta);
+   color: var(--papiro);
+   border: 1px solid var(--tinta);
+   font-weight: 500;
+}
+
+.primary:hover {
+   background: #4A331E;
+   color: var(--papiro);
+}
+
+.secondary {
+   background: transparent;
+   color: var(--tinta);
+   border: 1px solid var(--tinta);
+}
+
+.secondary:hover {
+   background: var(--superficie);
+   color: var(--tinta);
+}
+
+.btn:focus-visible,
+input:focus-visible,
+a:focus-visible {
+   outline: 3px solid var(--laranja);
+   outline-offset: 2px;
+}
+
+.field {
+   display: flex;
+   flex-direction: column;
+   gap: 8px;
+}
+
+label {
+   font-weight: 600;
+   font-size: 15px;
+   line-height: 20px;
+}
+
+input[type=text] {
+   font: inherit;
+   font-size: 30px;
+   line-height: 36px;
+   font-weight: 500;
+   letter-spacing: .3em;
+   text-transform: uppercase;
+   width: 260px;
+   min-height: 60px;
+   padding: 0 16px;
+   border: 2px solid var(--tinta-suave);
+   border-radius: 4px;
+   background: #FBF4E2;
+   color: var(--tinta);
+}
+
+input[type=text][aria-invalid=true] {
+   border-color: var(--erro);
+}
+
+.error {
+   color: var(--erro);
+   font-size: 15px;
+   line-height: 22px;
+   font-weight: 500;
+}
+
+/* Status: o olho do logo kit. Aguardando, a pupila pulsa devagar. */
+.status {
+   display: flex;
+   flex-direction: column;
+   align-items: center;
+   text-align: center;
+   gap: 16px;
+   padding: 24px 0 8px;
+}
+
+.eye svg {
+   display: block;
+   width: 112px;
+   height: 112px;
+}
+
+.status.waiting .eye circle {
+   transform-origin: center;
+   animation: pupila 2.4s ease-in-out infinite;
+}
+
+@keyframes pupila {
+
+   0%,
+   100% {
+      transform: scale(1);
+   }
+
+   50% {
+      transform: scale(.78);
+   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+   .status.waiting .eye circle {
+      animation: none;
+   }
+}
+
+.facts {
+   display: flex;
+   flex-direction: column;
+   gap: 8px;
+   align-items: center;
+}
+
+.code-chip {
+   display: inline-block;
+   font-weight: 600;
+   letter-spacing: .3em;
+   padding: 2px 6px 2px 12px;
+   border: 1px solid var(--pergaminho);
+   border-radius: 4px;
+   background: var(--superficie);
+   color: var(--tinta);
+}

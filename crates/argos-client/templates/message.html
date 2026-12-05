@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ f.title }}</h1>
+<p>{{ text }}</p>
+{% if let Some(href) = link_href %}<div class="actions"><a class="btn primary" href="{{ href }}">{{ link_label }}</a></div>
+{% endif %}{% endblock %}
