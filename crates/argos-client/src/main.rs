@@ -6,6 +6,7 @@ mod demo;
 mod login;
 mod service_link;
 mod session;
+mod web;
 
 #[cfg(windows)]
 fn main() {

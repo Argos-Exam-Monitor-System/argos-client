@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Digite o código que o professor mostrou</h1>
+<form method="post" action="{{ f.base }}codigo" class="field">
+<label for="codigo">Código da sessão</label>
+<input type="text" id="codigo" name="codigo" value="{{ typed }}" maxlength="32" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus required{% if error.is_some() %} aria-invalid="true" aria-describedby="erro"{% endif %}>
+{% if let Some(message) = error %}<p class="error" id="erro" role="alert">{{ message }}</p>
+{% endif %}<div class="actions"><button class="btn primary" type="submit">Pedir para entrar</button></div>
+</form>
+<p class="muted">O código só identifica a sessão: quem você é vem do login do SUAP. O pedido leva o computador, a conta do Windows e o que está aberto agora, para o professor conferir.</p>
+{% endblock %}
