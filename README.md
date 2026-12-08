@@ -45,10 +45,10 @@ Um workspace Cargo com seis crates em `crates/`:
 | Crate | Tipo | O que faz |
 |---|---|---|
 | `argos-common` | biblioteca | Classificação e HMAC encadeado dos eventos (T16); SHA-256 de prints previsto na T25 |
-| `argos-rules` | biblioteca | Classificador: achado vira registro ou alerta. **Não usa nada do Windows** |
-| `argos-collectors` | biblioteca | Modos de coleta (Processos, Janelas, Navegador...), cada um atrás de uma trait |
+| `argos-rules` | biblioteca | Classificador: achado vira registro ou alerta. Regras dos modos Processos e Janelas: o que mudou entre duas leituras, quais processos formam um programa e quando o alerta pede captura (T11). **Não usa nada do Windows** |
+| `argos-collectors` | biblioteca | Leituras do Windows atrás de traits: inventário inicial, processos, janela em foco e janelas ocultas da captura (T11). Os demais modos entram nas tarefas seguintes |
 | `argos-client` | executável | O programa do aluno: junta tudo, faz login, mostra o ícone e envia |
-| `argos-provoker` | executável | Ferramenta de teste: simula as colas numa máquina de teste |
+| `argos-provoker` | executável | Ferramenta de teste: simula as colas numa máquina de teste, um cenário por vez |
 | `argos-mock` | executável | Servidor de mentira que finge ser a API, para testar sem o backend |
 
 ```
@@ -212,6 +212,57 @@ do Registro, removida ao terminar. Nenhum segredo real é usado como canário.
 e `InProcessLink` não oferecem as proteções da conta virtual/pipe/MSI da T32; não distribuir
 essa configuração como instalação de produção. A [SPEC-012](docs/specs/012-fila-local-blacklist-e-reenvio.md)
 registra o escopo aprovado, os casos e as dependências que impedem concluir toda a issue.
+
+## Modos Processos e Janelas (T11)
+
+Com o monitoramento autorizado, uma thread do cliente (`argos-client/src/monitor.rs`) lê a
+máquina a cada 1 segundo e a cada troca da janela em foco, que o Windows avisa. Fora do
+monitoramento autorizado nada é lido. O que cada leitura vira:
+
+| Achado | Evento | Classificação |
+|---|---|---|
+| Programa abriu ou fechou | `process_started`, `process_ended` com `pid`, `parent_pid`, `name`, `path`, `original_name` e `command_line` | Alerta se bate com um item da blacklist; senão registro |
+| Programa da blacklist já aberto na partida ou na troca de versão da blacklist | `process_started` com `already_running` | Alerta |
+| Janela de um item da blacklist em foco, no máximo a cada 2 minutos por item | `process_started` com `still_active`, que pede a captura | Alerta |
+| Janela em foco mudou, ou mudou de título | `window_focus_changed` com `window_title`, `pid` e `process_name` | Sempre registro |
+| Janela visível fora da captura de tela | `window_hidden_from_capture` com processo, título, posição e `affinity` | Sempre alerta |
+
+Um programa com vários processos gera um evento de abertura e um de encerramento, com
+`process_count`. Campo que o Windows não entrega fica ausente: processo de outra sessão ou
+elevado só informa o nome. A assinatura digital do executável não é lida: o campo `signer`
+do contrato fica ausente e a regra `signers` da blacklist não casa com os eventos do cliente
+(SPEC-007, D-06). Sem nenhuma blacklist válida, valem as regras embutidas de acesso
+remoto, máquina virtual e navegador não suportado, com `blacklist_version = 0`.
+
+A captura de tela ainda não existe (T25): o evento que a pede segue sem evidência. Linha de
+comando e título de janela vão só para a fila e para a API, nunca para log ou saída do cliente.
+
+Cenários do provocador, cada um com a duração em segundos como último argumento (10 por padrão):
+
+```powershell
+cargo run -p argos-provoker -- programa synthetic-ai.exe 10 3   # cópia de si mesmo com esse nome e 3 filhos
+cargo run -p argos-provoker -- renomeado                        # ping.exe do Windows com outro nome de arquivo
+cargo run -p argos-provoker -- cli-ia                           # processo sem janela com o trecho de uma regra do catálogo
+cargo run -p argos-provoker -- cli-ia sintetico                 # o mesmo, com o trecho da blacklist do argos-mock
+cargo run -p argos-provoker -- janela-oculta                    # janela fora da captura; "janela-oculta monitor" para o outro modo
+cargo run -p argos-provoker -- titulo                           # janela em foco alternando dois títulos
+```
+
+Os cenários só criam processos e janelas próprios, em pasta temporária, e apagam o que criaram.
+
+O ensaio junta o mesmo `Agent` e o mesmo `Monitor` da bandeja, os coletores reais, o
+`argos-mock` e o provocador, com a blacklist sintética e depois sem blacklist válida:
+
+```powershell
+cargo build --release -p argos-provoker
+cargo run --release -p argos-client --example modes_probe -- target\release\argos-provoker.exe
+```
+
+Ele abre por alguns segundos as janelas do provocador, um console e a Calculadora, e fecha o
+que abriu. A saída mostra tipo, classificação, item e nomes de campos de cada evento; valores
+só de processos e janelas do provocador. `modes_probe` é ferramenta de teste e não entra no
+MSI. A [SPEC-007](docs/specs/007-modos-processos-e-janelas.md) registra as decisões, os
+resultados do ensaio, o custo medido e os limites.
 
 ## Antes de abrir um PR
 
