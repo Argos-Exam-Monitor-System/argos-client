@@ -102,6 +102,8 @@ name = "argos-rules"
 version = "0.1.0"
 dependencies = [
  "argos-common",
+ "base64 0.22.1",
+ "p256",
  "serde_json",
  "url",
 ]

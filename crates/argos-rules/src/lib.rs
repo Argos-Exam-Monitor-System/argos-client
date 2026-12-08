@@ -6,6 +6,32 @@ use argos_common::Classification;
 use argos_common::VerifiedBlacklist;
 use serde_json::{Map, Value};
 
+mod capture;
+mod embedded;
+mod modes;
+mod processes;
+mod windows;
+
+// Os modos Processos e Janelas (SPEC-007) entram por `Modes`; o resto é interno.
+pub use capture::CAPTURE_INTERVAL_MS;
+pub use modes::{Desktop, Modes};
+pub use processes::{COMMAND_LINE_LIMIT, ProcessDetails, ProcessEntry, ProcessKey};
+pub use windows::{FocusedWindow, HiddenWindow, TITLE_LIMIT};
+
+/// Achado de um modo de coleta, pronto para virar evento.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finding {
+    pub event_type: &'static str,
+    pub data: Map<String, Value>,
+    /// O evento pede uma captura de tela. Quem captura é a T25.
+    pub capture: bool,
+}
+
+/// Corta o texto em `limit` caracteres, sem partir um caractere no meio.
+pub(crate) fn cut(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
 pub const GENERAL_SIGNALS: &[&str] = &[
     "window_hidden_from_capture",
     "virtual_machine_detected",
@@ -29,24 +55,17 @@ pub fn classify_event(
         return (Classification::Alert, None);
     }
     let Some(list) = blacklist else {
+        // Sem nenhuma blacklist válida valem só os sinais gerais embutidos (PT-PD-13).
+        if matches!(kind, "process_started" | "process_ended")
+            && let Some(name) = embedded::matching(data)
+        {
+            return (Classification::Alert, Some(name.to_owned()));
+        }
         return (Classification::Record, None);
     };
     for item in list.items() {
         let matches = match kind {
-            "process_started" | "process_ended" => {
-                [
-                    ("name", "process_names"),
-                    ("original_name", "original_names"),
-                    ("signer", "signers"),
-                ]
-                .iter()
-                .any(|(field, rule)| equal_rule(data, field, &item.rules, rule))
-                    || rule_strings(&item.rules, "command_line_contains").any(|needle| {
-                        !needle.is_empty()
-                            && text(data, "command_line")
-                                .is_some_and(|v| lower(v).contains(&lower(needle)))
-                    })
-            }
+            "process_started" | "process_ended" => process_matches(data, &item.rules),
             "browser_extension_detected" | "vscode_extension_detected" => {
                 equal_rule(data, "extension_id", &item.rules, "extension_ids")
             }
@@ -71,6 +90,21 @@ pub fn classify_event(
         }
     }
     (Classification::Record, None)
+}
+
+/// Regras de processo de um item: nome, nome original, assinante e trecho da linha de comando.
+pub(crate) fn process_matches(data: &Map<String, Value>, rules: &Value) -> bool {
+    [
+        ("name", "process_names"),
+        ("original_name", "original_names"),
+        ("signer", "signers"),
+    ]
+    .iter()
+    .any(|(field, rule)| equal_rule(data, field, rules, rule))
+        || rule_strings(rules, "command_line_contains").any(|needle| {
+            !needle.is_empty()
+                && text(data, "command_line").is_some_and(|v| lower(v).contains(&lower(needle)))
+        })
 }
 
 fn text<'a>(data: &'a Map<String, Value>, field: &str) -> Option<&'a str> {
