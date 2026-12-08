@@ -83,6 +83,12 @@ pub struct App {
     http: Http,
     link: Arc<dyn ServiceLink>,
     inner: Mutex<Inner>,
+    backend: Mutex<Option<Backend>>,
+}
+#[derive(Clone)]
+pub(super) struct Backend {
+    pub agent: Arc<argos_client::agent::Agent>,
+    pub snapshot: Arc<dyn argos_collectors::InitialSnapshotProvider>,
 }
 #[derive(Default)]
 struct Inner {
@@ -93,6 +99,7 @@ struct Inner {
     launches: Vec<Launch>,
     /// Valor do cookie de sessão que vale agora; `None` até a primeira abertura.
     session: Option<String>,
+    enrolling: bool,
 }
 
 /// Abre a porta do servidor local: `127.0.0.1`, porta livre escolhida pelo sistema.
@@ -113,11 +120,36 @@ impl App {
             http: Http::new()?,
             link,
             inner: Mutex::new(Inner::default()),
+            backend: Mutex::new(None),
         }))
     }
     /// Cópia do estado atual, para a bandeja escolher o ícone e o menu.
     pub fn snapshot(&self) -> ClientState {
         self.lock().state.clone()
+    }
+    pub fn connect_agent(
+        &self,
+        agent: Arc<argos_client::agent::Agent>,
+        snapshot: Arc<dyn argos_collectors::InitialSnapshotProvider>,
+    ) {
+        *self.backend.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Backend { agent, snapshot });
+    }
+    pub(super) fn backend(&self) -> Option<Backend> {
+        self.backend
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+    pub async fn keep_agent_state(self: Arc<Self>) {
+        loop {
+            if let Some(backend) = self.backend()
+                && let Ok(view) = backend.agent.view().await
+            {
+                self.lock().state.apply_protocol(&view);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -134,6 +166,15 @@ impl App {
     }
     /// Guarda os tokens novos, entrega ao serviço e avança o estado.
     fn store_tokens(&self, tokens: Tokens) {
+        if let Some(backend) = self.backend()
+            && let Some(owner) = tokens.owner_key()
+        {
+            let _ = backend.agent.set_token(
+                &owner,
+                argos_client::agent::Secret::new(tokens.access_token().secret().clone()),
+                tokens.expires_at(),
+            );
+        }
         if let Err(error) = self.link.deliver_token((&tokens).into()) {
             eprintln!("ARGOS: {error}");
         }

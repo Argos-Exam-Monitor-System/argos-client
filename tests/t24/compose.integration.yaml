@@ -1,0 +1,35 @@
+# Somente testes isolados; o cliente nativo roda no Windows, fora do Docker.
+services:
+  proxy:
+    volumes:
+      - ${T22_ASSETS}/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+  api:
+    environment:
+      KEYCLOAK_ISSUER_URI: http://localhost:${T24_OIDC_PORT}/realms/argos-dev
+      ARGOS_HMAC_SECRET: ${T24_HMAC_SECRET}
+      RABBITMQ_HOST: amqp-fault
+    ports:
+      - '127.0.0.1:${T24_OIDC_PORT}:${T24_OIDC_PORT}'
+    depends_on:
+      amqp-fault:
+        condition: service_started
+  keycloak:
+    environment:
+      KC_HOSTNAME: http://localhost:${T24_OIDC_PORT}
+  oidc:
+    image: nginxinc/nginx-unprivileged:1.28-alpine
+    network_mode: service:api
+    volumes:
+      - ${T22_ASSETS}/oidc.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on: [api]
+  amqp-fault:
+    image: python:3.13-slim
+    command: [python, -u, /tests/amqp_fault.py]
+    volumes:
+      - ${T24_CLIENT_ROOT}/tests/t24/amqp_fault.py:/tests/amqp_fault.py:ro
+    ports:
+      - '127.0.0.1::8088'
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks: [argos]

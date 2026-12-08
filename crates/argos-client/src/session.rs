@@ -50,6 +50,11 @@ pub struct ClientState {
     /// O token venceu e não renovou (PT-PD-14): a bandeja pede novo login,
     /// mas a etapa não volta atrás e o monitoramento continua.
     login_expired: bool,
+    runtime_message: Option<&'static str>,
+    runtime_terminal: bool,
+    /// O estado atual permite pedir ingresso em outra sessão.
+    runtime_reenter: bool,
+    manual_entry: bool,
 }
 
 impl Default for ClientState {
@@ -65,6 +70,10 @@ impl ClientState {
             accepted_at: None,
             session_code: None,
             login_expired: false,
+            runtime_message: None,
+            runtime_terminal: false,
+            runtime_reenter: false,
+            manual_entry: false,
         }
     }
 
@@ -72,10 +81,6 @@ impl ClientState {
         self.phase
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "vai no pedido de ingresso (T24)")
-    )]
     pub fn accepted_at(&self) -> Option<SystemTime> {
         self.accepted_at
     }
@@ -86,6 +91,67 @@ impl ClientState {
 
     pub fn login_expired(&self) -> bool {
         self.login_expired
+    }
+
+    pub fn runtime_message(&self) -> Option<&'static str> {
+        self.runtime_message
+    }
+    pub fn runtime_terminal(&self) -> bool {
+        self.runtime_terminal
+    }
+    pub fn runtime_can_reenter(&self) -> bool {
+        self.runtime_reenter
+    }
+    pub fn request_new_session(&mut self) {
+        if self.runtime_reenter {
+            self.phase = Phase::Notice;
+            self.accepted_at = None;
+            self.session_code = None;
+            self.runtime_message = None;
+            self.runtime_terminal = false;
+            self.runtime_reenter = false;
+            self.manual_entry = true;
+        }
+    }
+    pub fn validate_enrollment_code(&self, input: &str) -> Result<String, SubmitCodeError> {
+        if self.phase != Phase::Code || self.accepted_at.is_none() {
+            return Err(WrongPhase(self.phase).into());
+        }
+        Ok(SessionCode::parse(input)?.as_str().to_owned())
+    }
+    pub fn apply_protocol(&mut self, view: &argos_client::agent::AgentView) {
+        use argos_client::agent::RuntimeStatus;
+        // Participação encerrada numa execução anterior não conduz a interface: o aluno
+        // segue o fluxo normal (aviso e código); o agente só esvazia as pendências dela.
+        if view.connection_id.is_none() || view.stale {
+            return;
+        }
+        if self.manual_entry && view.status != RuntimeStatus::Monitoring {
+            return;
+        }
+        self.runtime_terminal = view.status.is_terminal();
+        // Sem autorização confirmada também há saída: pedir ingresso de novo.
+        self.runtime_reenter = self.runtime_terminal || view.status == RuntimeStatus::Unavailable;
+        self.phase = if view.status == RuntimeStatus::Monitoring {
+            Phase::InExam
+        } else {
+            Phase::Waiting
+        };
+        self.runtime_message = view.issue.or(Some(match view.status {
+            RuntimeStatus::Waiting => "Aguarde a aprovação e o início da prova.",
+            RuntimeStatus::Monitoring => "A prova está em andamento.",
+            RuntimeStatus::Finished => {
+                "A sessão foi encerrada. As pendências serão sincronizadas quando houver conexão."
+            }
+            RuntimeStatus::Rejected => "O pedido de ingresso foi recusado.",
+            RuntimeStatus::Replaced => {
+                "Este computador foi substituído por outro autorizado pelo professor."
+            }
+            RuntimeStatus::Unavailable => {
+                "Não foi possível confirmar a autorização deste computador."
+            }
+        }));
+        self.login_expired = view.login_required;
     }
 
     /// Login concluído. O primeiro login leva ao aviso; um novo login depois do
@@ -137,14 +203,12 @@ impl ClientState {
         }
         self.session_code = Some(SessionCode::parse(input)?);
         self.phase = Phase::Waiting;
+        self.manual_entry = false;
         Ok(())
     }
 
     /// O professor aprovou o ingresso (chega pela API na T24).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "chamado quando a API aprovar o ingresso (T24)")
-    )]
+    #[cfg(test)]
     pub fn approved(&mut self) -> Result<(), WrongPhase> {
         match self.phase {
             Phase::Waiting => {
@@ -296,5 +360,54 @@ mod tests {
 
         assert_eq!(state.phase(), Phase::InExam);
         assert!(!state.login_expired());
+    }
+
+    fn view(
+        status: argos_client::agent::RuntimeStatus,
+        stale: bool,
+    ) -> argos_client::agent::AgentView {
+        argos_client::agent::AgentView {
+            status,
+            connection_id: Some(uuid::Uuid::from_u128(1)),
+            participation_id: Some(uuid::Uuid::from_u128(2)),
+            deadline: None,
+            pending: 0,
+            blacklist_version: 0,
+            login_required: false,
+            issue: None,
+            stale,
+        }
+    }
+
+    #[test]
+    fn finished_participation_from_a_previous_run_does_not_take_over_the_flow() {
+        use argos_client::agent::RuntimeStatus;
+        let mut state = ClientState::new();
+        state.signed_in();
+        state.apply_protocol(&view(RuntimeStatus::Finished, true));
+        assert_eq!(state.phase(), Phase::Notice);
+        assert!(!state.runtime_terminal());
+        // A mesma situação nesta execução (não restaurada) é mostrada ao aluno.
+        state.apply_protocol(&view(RuntimeStatus::Finished, false));
+        assert_eq!(state.phase(), Phase::Waiting);
+        assert!(state.runtime_terminal());
+    }
+
+    #[test]
+    fn unconfirmed_authorization_still_lets_the_student_request_another_session() {
+        use argos_client::agent::RuntimeStatus;
+        let mut state = ClientState::new();
+        state.signed_in();
+        state.apply_protocol(&view(RuntimeStatus::Unavailable, false));
+        assert!(!state.runtime_terminal());
+        assert!(state.runtime_can_reenter());
+        state.request_new_session();
+        assert_eq!(state.phase(), Phase::Notice);
+        // Enquanto o aluno refaz o pedido, só o início real da prova retoma a tela.
+        state.apply_protocol(&view(RuntimeStatus::Unavailable, false));
+        assert_eq!(state.phase(), Phase::Notice);
+        state.apply_protocol(&view(RuntimeStatus::Monitoring, false));
+        assert_eq!(state.phase(), Phase::InExam);
+        assert!(!state.runtime_can_reenter());
     }
 }

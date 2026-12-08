@@ -1,6 +1,11 @@
 //! Os "olhos" do cliente. Cada modo de coleta é uma trait; a implementação
 //! que conversa com o Windows fica em `win` e só existe no Windows (NFR-12).
 
+mod inventory;
+#[cfg(windows)]
+pub use inventory::WindowsSnapshot;
+pub use inventory::{ComputerSnapshot, InitialSnapshotProvider};
+
 /// Um programa rodando na máquina, do jeito que o coletor viu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessInfo {
@@ -21,6 +26,8 @@ pub trait ProcessCollector {
 
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod win_snapshot;
 
 #[cfg(windows)]
 pub use win::WindowsProcesses;

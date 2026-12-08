@@ -332,6 +332,36 @@ async fn refusing_the_notice_blocks_the_code_page() {
 #[tokio::test]
 async fn full_flow_from_notice_to_waiting() {
     let (app, client) = start().await;
+    struct SyntheticSnapshot;
+    impl argos_collectors::InitialSnapshotProvider for SyntheticSnapshot {
+        fn capture(
+            &self,
+        ) -> Result<argos_collectors::ComputerSnapshot, argos_collectors::CollectError> {
+            Ok(serde_json::from_value(serde_json::json!({"computer_id_hash":"0".repeat(64),"hostname":"SYNTHETIC","windows_user":"90000004","os":"Windows synthetic",
+                "initial_state":{"programs":[],"browser_extensions":[],"vscode_extensions":[],"monitors":[],"network":{"interfaces":[]},"proxy":{"enabled":false}}})).unwrap())
+        }
+    }
+    let mock = argos_mock::Mock::new().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mock_router = mock.clone().router();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, mock_router).await.unwrap();
+    });
+    let directory = std::env::temp_dir().join(format!("argos-ui-t24-{}", uuid::Uuid::new_v4()));
+    let agent = argos_client::agent::Agent::open(
+        argos_client::agent::Api::new(&format!("http://{address}/api/v1")).unwrap(),
+        &directory,
+    )
+    .unwrap();
+    agent
+        .set_token(
+            "synthetic-owner",
+            argos_client::agent::Secret::new("synthetic-token".into()),
+            SystemTime::now() + Duration::from_secs(3600),
+        )
+        .unwrap();
+    app.connect_agent(Arc::clone(&agent), Arc::new(SyntheticSnapshot));
     app.force_signed_in();
     let browser = Browser::open(&app, &client).await;
 
@@ -359,6 +389,78 @@ async fn full_flow_from_notice_to_waiting() {
     let html = status.text().await.unwrap();
     assert!(html.contains("K7M2QX"));
     assert!(html.contains(r#"http-equiv="refresh""#));
+    {
+        let mut c = mock.control.lock().unwrap();
+        c.participation_status = argos_common::ParticipationStatus::Approved;
+    }
+    agent.heartbeat().await.unwrap();
+    let view = agent.view().await.unwrap();
+    app.lock().state.apply_protocol(&view);
+    assert_eq!(app.snapshot().phase(), Phase::Waiting);
+    mock.control.lock().unwrap().session_status = argos_common::SessionStatus::InProgress;
+    agent.heartbeat().await.unwrap();
+    let view = agent.view().await.unwrap();
+    app.lock().state.apply_protocol(&view);
+    assert_eq!(app.snapshot().phase(), Phase::InExam);
+    server.abort();
+}
+
+#[tokio::test]
+async fn abandoned_enrollment_request_does_not_lock_the_form() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    /// A primeira coleta demora; todas falham, para o teste não depender da API.
+    struct SlowOnce(AtomicBool);
+    impl argos_collectors::InitialSnapshotProvider for SlowOnce {
+        fn capture(
+            &self,
+        ) -> Result<argos_collectors::ComputerSnapshot, argos_collectors::CollectError> {
+            if !self.0.swap(true, Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            Err(argos_collectors::CollectError("synthetic".into()))
+        }
+    }
+    let (app, client) = start().await;
+    let directory = std::env::temp_dir().join(format!("argos-ui-cancel-{}", uuid::Uuid::new_v4()));
+    let agent = argos_client::agent::Agent::open(
+        argos_client::agent::Api::new("http://127.0.0.1:9/api/v1").unwrap(),
+        &directory,
+    )
+    .unwrap();
+    agent
+        .set_token(
+            "synthetic-owner",
+            argos_client::agent::Secret::new("synthetic-token".into()),
+            SystemTime::now() + Duration::from_secs(3600),
+        )
+        .unwrap();
+    app.connect_agent(agent, Arc::new(SlowOnce(AtomicBool::new(false))));
+    app.force_signed_in();
+    let browser = Browser::open(&app, &client).await;
+    browser.post("aviso", "resposta=aceito").await;
+
+    // O navegador desiste (recarrega ou fecha a aba) enquanto a coleta ainda corre.
+    let abandoned = tokio::time::timeout(
+        Duration::from_millis(200),
+        browser.post("codigo", "codigo=K7M2QX"),
+    )
+    .await;
+    assert!(abandoned.is_err());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let response = browser.post("codigo", "codigo=K7M2QX").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(app.snapshot().phase(), Phase::Code);
+}
+#[tokio::test]
+async fn missing_agent_never_creates_a_fake_waiting_enrollment() {
+    let (app, client) = start().await;
+    app.force_signed_in();
+    let browser = Browser::open(&app, &client).await;
+    browser.post("aviso", "resposta=aceito").await;
+    let response = browser.post("codigo", "codigo=K7M2QX").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(app.snapshot().phase(), Phase::Code);
 }
 
 #[tokio::test]

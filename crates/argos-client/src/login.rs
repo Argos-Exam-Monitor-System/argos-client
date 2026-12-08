@@ -170,6 +170,21 @@ pub struct Tokens {
 }
 
 impl Tokens {
+    /// Chave de roteamento local; nunca autoriza coleta. A API valida o JWT no heartbeat.
+    pub fn owner_key(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let payload = self.access.secret().split('.').nth(1)?;
+        let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let issuer = claims.get("iss")?.as_str()?;
+        let subject = claims.get("sub")?.as_str()?;
+        if issuer.is_empty() || subject.is_empty() {
+            return None;
+        }
+        Some(hex::encode(Sha256::digest(
+            format!("{issuer}\n{subject}").as_bytes(),
+        )))
+    }
     fn from_response(response: &impl TokenResponse, now: SystemTime) -> Self {
         // Sem `expires_in`, vale o do realm para o argos-client (5 h, PT-PD-14).
         let lifetime = response

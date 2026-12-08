@@ -19,6 +19,16 @@ oauth2.workspace = true
 tokio.workspace = true
 axum.workspace = true
 askama.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rusqlite.workspace = true
+url.workspace = true
+httpdate.workspace = true
+
+[dev-dependencies]
+argos-mock.workspace = true
 
 # Bandeja e laço de mensagens do Windows (T10). Só no Windows (NFR-12).
 [target.'cfg(windows)'.dependencies]

@@ -14,6 +14,7 @@ rust-version = "1.95"
 argos-common     = { path = "crates/argos-common" }
 argos-rules      = { path = "crates/argos-rules" }
 argos-collectors = { path = "crates/argos-collectors" }
+argos-mock      = { path = "crates/argos-mock" }
 
 # --- Erros ---
 thiserror = "2.0.21"
@@ -22,10 +23,15 @@ thiserror = "2.0.21"
 serde      = { version = "1.0.229", features = ["derive"] }          # T10, T16, T24
 serde_json = "1.0.154"                                               # T10, T16, T24
 base64     = "0.22.1"                                                # T10 (ler as claims do token)
-# hmac       = "0.13.0"                                              # T16
-# sha2       = "0.11.3"                                              # T16, T25
-# hex        = "0.4.3"                                               # T16
-# uuid       = { version = "1.29.3", features = ["v4", "serde"] }    # T24, T25
+hmac       = "0.13.0"                                                # T16
+sha2       = "0.11.3"                                                # T16, T25
+hex        = "0.4.3"                                                 # T16
+uuid       = { version = "1.29.3", features = ["v4", "serde"] }      # T16, T24, T25
+serde_jcs  = "0.4.0"                                                 # T16: JSON canônico RFC 8785
+chrono     = { version = "0.4.45", default-features = false, features = ["std", "serde"] } # T16: UTC sem fração
+p256       = { version = "0.14.0", features = ["ecdsa"] }            # T24: ES256
+url        = "2.5.9"                                                # T24: URLs e domínios
+httpdate   = "1.0.3"                                                # T24: Retry-After
 
 # --- Rede (argos-client e argos-mock) ---
 tokio = { version = "1.54.1", features = ["full"] }
@@ -39,7 +45,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["native-tl
 oauth2  = { version = "5.0.0", default-features = false }                                     # T10
 
 # --- Fila local (argos-client) ---
-# rusqlite    = { version = "0.43.0", features = ["bundled"] }       # T24
+rusqlite    = { version = "0.43.0", default-features = false, features = ["bundled"] } # T24
 # machine-uid = "0.6.0"                                              # T24
 
 # --- Windows: coleta, print e bandeja ---

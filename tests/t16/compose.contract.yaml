@@ -1,0 +1,19 @@
+# Somar à base da infra e ao overlay de integração de evidências, só em projeto isolado.
+services:
+  contract-runner:
+    build:
+      context: ${T16_CLIENT_ROOT:?Use tests/t16/run_real_api.py}
+      dockerfile: tests/t16/Dockerfile
+      additional_contexts:
+        backend: ${T22_INFRA_ROOT}/argos-backend
+    profiles: [test]
+    environment:
+      ARGOS_DEV_PASSWORD: ${ARGOS_DEV_PASSWORD}
+      # Observador do banco sintético: conexão de teste somente para SELECT.
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ${T22_EVIDENCE_ROOT}/tests/runtime.py:/tests/evidence_helpers.py:ro
+      - ${T22_EVIDENCE_ROOT}/tests/fixtures:/tests/fixtures:ro
+    networks: [argos]

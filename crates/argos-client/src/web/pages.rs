@@ -101,6 +101,9 @@ struct StatusPage<'a> {
     f: Frame<'a>,
     in_exam: bool,
     session_code: Option<&'a str>,
+    message: Option<&'a str>,
+    terminal: bool,
+    reenter: bool,
 }
 
 #[derive(Template)]
@@ -144,13 +147,27 @@ pub fn code(ctx: &PageContext<'_>, typed: &str, error: Option<&str>) -> String {
 }
 
 /// Página de status (aguardando ou em prova), que se atualiza sozinha.
+#[cfg(test)]
 pub fn status(ctx: &PageContext<'_>, phase: Phase, session_code: Option<&str>) -> String {
+    status_runtime(ctx, phase, session_code, None, false, false)
+}
+pub fn status_runtime(
+    ctx: &PageContext<'_>,
+    phase: Phase,
+    session_code: Option<&str>,
+    message: Option<&str>,
+    terminal: bool,
+    reenter: bool,
+) -> String {
     let mut f = Frame::new("Status", ctx, phase);
     f.refresh_secs = Some(STATUS_REFRESH_SECS);
     render(&StatusPage {
         f,
         in_exam: phase == Phase::InExam,
         session_code,
+        message,
+        terminal,
+        reenter,
     })
 }
 
