@@ -96,6 +96,9 @@ dependencies = [
 [[package]]
 name = "argos-provoker"
 version = "0.1.0"
+dependencies = [
+ "windows 0.101.0",
+]
 
 [[package]]
 name = "argos-rules"
