@@ -147,7 +147,8 @@ async fn answer_notice(State(app): State<Arc<App>>, Form(form): Form<NoticeForm>
 }
 
 async fn show_code(State(app): State<Arc<App>>) -> Response {
-    let inner = app.lock();
+    let mut inner = app.lock();
+    inner.state.request_new_session();
     if inner.state.phase() != Phase::Code {
         drop(inner);
         return app.go("");
@@ -161,8 +162,77 @@ struct CodeForm {
     codigo: String,
 }
 
+/// Marca o fim de um pedido de ingresso, inclusive quando o handler é cancelado.
+struct EnrollingGuard(Arc<App>);
+impl Drop for EnrollingGuard {
+    fn drop(&mut self) {
+        self.0.lock().enrolling = false;
+    }
+}
+
 async fn submit_code(State(app): State<Arc<App>>, Form(form): Form<CodeForm>) -> Response {
+    let (code, accepted) = {
+        let mut inner = app.lock();
+        match inner.state.validate_enrollment_code(&form.codigo) {
+            Ok(code) => {
+                if inner.enrolling {
+                    let message = "Já há um pedido de ingresso em andamento. Aguarde a resposta.";
+                    return (
+                        StatusCode::CONFLICT,
+                        app.page(&inner, |ctx| pages::code(ctx, &form.codigo, Some(message))),
+                    )
+                        .into_response();
+                }
+                let Some(accepted) = inner.state.accepted_at() else {
+                    return app.go("");
+                };
+                inner.enrolling = true;
+                (code, accepted)
+            }
+            Err(SubmitCodeError::InvalidCode(error)) => {
+                let message = error.to_string();
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    app.page(&inner, |ctx| pages::code(ctx, &form.codigo, Some(&message))),
+                )
+                    .into_response();
+            }
+            Err(_) => {
+                return app.go("");
+            }
+        }
+    };
+    // Se o navegador desistir do pedido, este handler é cancelado no meio da espera:
+    // a guarda libera o ingresso mesmo assim, em vez de deixá-lo travado até reiniciar.
+    let enrolling = EnrollingGuard(Arc::clone(&app));
+    let result=async{
+        let backend=app.backend().ok_or("O serviço do cliente não está disponível. Confira a configuração e tente novamente.")?;
+        let owner=backend.agent.owner_key().map_err(|_|"Entre novamente antes de solicitar o ingresso.")?;
+        let snapshot=tokio::task::spawn_blocking(move||backend.snapshot.capture()).await.map_err(|_|"Não foi possível obter a situação inicial do computador.")?
+            .map_err(|_|"Não foi possível obter a situação inicial completa. Tente novamente.")?;
+        let request=argos_common::EnrollmentRequest{code,notice_accepted_at:accepted.into(),computer_id_hash:snapshot.computer_id_hash,
+            hostname:snapshot.hostname,windows_user:snapshot.windows_user,os:snapshot.os,initial_state:snapshot.initial_state};
+        match backend.agent.enroll_for(&request,&owner).await{
+            Ok(_)=>Ok(()),
+            Err(argos_client::agent::AgentError::Api(error))if error.status==422=>Err("Código de ingresso inválido."),
+            Err(argos_client::agent::AgentError::Login)=>Err("Entre novamente antes de solicitar o ingresso."),
+            Err(_)=>Err("Não foi possível enviar o pedido de ingresso. Confira a conexão e tente novamente."),
+        }
+    }.await;
+    drop(enrolling);
     let mut inner = app.lock();
+    if let Err(message) = result {
+        let status = if message == "Código de ingresso inválido." {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        return (
+            status,
+            app.page(&inner, |ctx| pages::code(ctx, &form.codigo, Some(message))),
+        )
+            .into_response();
+    }
     match inner.state.submit_code(&form.codigo) {
         Ok(()) => {
             drop(inner);
@@ -195,6 +265,15 @@ async fn show_status(State(app): State<Arc<App>>) -> Response {
         return app.go("");
     }
     let code = inner.state.session_code().map(|c| c.as_str().to_string());
-    app.page(&inner, |ctx| pages::status(ctx, phase, code.as_deref()))
-        .into_response()
+    app.page(&inner, |ctx| {
+        pages::status_runtime(
+            ctx,
+            phase,
+            code.as_deref(),
+            inner.state.runtime_message(),
+            inner.state.runtime_terminal(),
+            inner.state.runtime_can_reenter(),
+        )
+    })
+    .into_response()
 }

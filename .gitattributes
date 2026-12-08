@@ -1,0 +1,2 @@
+# O vetor compartilhado deve preservar os mesmos bytes em Windows e Linux.
+docs/vetor-hmac.json text eol=lf

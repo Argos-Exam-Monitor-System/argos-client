@@ -46,6 +46,21 @@ fn run_tray() -> Result<(), Box<dyn std::error::Error>> {
     // Até o serviço ARGOS existir (T32), o token fica neste processo, em memória.
     let link = Arc::new(service_link::InProcessLink::default());
     let app = web::App::new(port, &login::LoginConfig::issuer_from_env(), link)?;
+    // Diretório provisório explícito. A T32 instala serviço/ACL de produção.
+    if let Some(directory) = std::env::var_os("ARGOS_STATE_DIR") {
+        let api = argos_client::agent::Api::new(
+            &std::env::var("ARGOS_API_BASE_URL")
+                .unwrap_or_else(|_| "http://localhost:8080/api/v1".into()),
+        )?;
+        let agent = argos_client::agent::Agent::open(api, std::path::Path::new(&directory))?;
+        app.connect_agent(
+            Arc::clone(&agent),
+            Arc::new(argos_collectors::WindowsSnapshot),
+        );
+        runtime.spawn(Arc::clone(&agent).run_heartbeats());
+        runtime.spawn(agent.run_sender());
+        runtime.spawn(Arc::clone(&app).keep_agent_state());
+    }
 
     let router = app.router();
     runtime.spawn(async move {
