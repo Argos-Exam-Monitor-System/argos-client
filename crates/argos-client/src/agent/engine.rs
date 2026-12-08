@@ -48,6 +48,12 @@ pub struct AgentView {
     /// serve para enviar pendências, não para conduzir a interface.
     pub stale: bool,
 }
+/// O que os modos de coleta consultam antes de cada leitura da máquina.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Monitoring {
+    pub connection_id: Uuid,
+    pub blacklist_version: i32,
+}
 impl RuntimeStatus {
     /// Estados que só mudam com um novo pedido de ingresso.
     pub fn is_terminal(self) -> bool {
@@ -374,6 +380,28 @@ impl Agent {
             issue: state.issue,
             stale: state.stale,
         })
+    }
+    /// Conexão e versão da blacklist enquanto o monitoramento está autorizado.
+    /// `None` fora dele: nesse caso os modos de coleta não leem a máquina.
+    pub async fn monitoring(&self) -> Option<Monitoring> {
+        let auth = self.auth().ok()?;
+        let mut state = self.state.lock().await;
+        state.sync_owner(&auth, &self.api).ok()?;
+        if !state.allowed() {
+            return None;
+        }
+        Some(Monitoring {
+            connection_id: state.context.as_ref()?.connection_id,
+            blacklist_version: state
+                .blacklist
+                .as_ref()
+                .map_or(0, VerifiedBlacklist::version),
+        })
+    }
+    /// Cópia da blacklist conferida em vigor. Os modos de coleta usam para juntar
+    /// os processos de um mesmo item; a classificação gravada é a do `record`.
+    pub async fn blacklist(&self) -> Option<VerifiedBlacklist> {
+        self.state.lock().await.blacklist.clone()
     }
     /// Retorna somente depois do commit local. O produtor mantém a observação se houver erro.
     pub async fn record(&self, observation: Observation) -> Result<ClientEvent, AgentError> {

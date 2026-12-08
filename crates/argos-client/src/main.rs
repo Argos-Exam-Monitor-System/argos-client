@@ -1,8 +1,9 @@
 //! Cliente ARGOS: o programa que roda na máquina do aluno.
 //!
 //! Sem argumentos, abre o servidor local (login, aviso, código e status) e o ícone
-//! na área de notificação (T10). Com `--demo-processos`, roda a demonstração que
-//! junta coletor e classificador. Fila e envio entram na T24.
+//! na área de notificação (T10). Com o diretório de estado configurado, liga a fila
+//! e o envio (T24) e os modos Processos e Janelas (T11). Com `--demo-processos`,
+//! roda a demonstração antiga que junta coletor e classificador.
 
 // Fora do Windows o `main` não usa os módulos, mas os testes usam.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -46,6 +47,8 @@ fn run_tray() -> Result<(), Box<dyn std::error::Error>> {
     // Até o serviço ARGOS existir (T32), o token fica neste processo, em memória.
     let link = Arc::new(service_link::InProcessLink::default());
     let app = web::App::new(port, &login::LoginConfig::issuer_from_env(), link)?;
+    // Modos Processos e Janelas (T11): vivem até o cliente fechar.
+    let mut _watchers = None;
     // Diretório provisório explícito. A T32 instala serviço/ACL de produção.
     if let Some(directory) = std::env::var_os("ARGOS_STATE_DIR") {
         let api = argos_client::agent::Api::new(
@@ -57,6 +60,19 @@ fn run_tray() -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&agent),
             Arc::new(argos_collectors::WindowsSnapshot),
         );
+        // Só leem a máquina enquanto o monitoramento está autorizado.
+        let monitor = argos_client::monitor::Monitor::start(
+            Arc::clone(&agent),
+            runtime.handle().clone(),
+            argos_collectors::WindowsMachine::default(),
+            argos_client::monitor::SCAN_INTERVAL,
+        )?;
+        // Sem o aviso do sistema a troca de foco ainda é vista a cada varredura.
+        let focus = argos_collectors::FocusWatcher::start(monitor.focus_notifier());
+        if focus.is_err() {
+            eprintln!("ARGOS: aviso de troca de foco indisponível; segue só a varredura.");
+        }
+        _watchers = Some((focus.ok(), monitor));
         runtime.spawn(Arc::clone(&agent).run_heartbeats());
         runtime.spawn(agent.run_sender());
         runtime.spawn(Arc::clone(&app).keep_agent_state());
