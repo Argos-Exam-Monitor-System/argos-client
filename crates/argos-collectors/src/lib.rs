@@ -24,13 +24,24 @@ pub trait ProcessCollector {
     fn list(&self) -> Result<Vec<ProcessInfo>, CollectError>;
 }
 
+mod machine;
+pub use machine::{ConcealedWindow, DesktopSeen, Machine, ProcessFacts, ProcessSeen, WindowSeen};
+
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
+mod win_focus;
+#[cfg(windows)]
+mod win_processes;
+#[cfg(windows)]
 mod win_snapshot;
+#[cfg(windows)]
+mod win_windows;
 
 #[cfg(windows)]
-pub use win::WindowsProcesses;
+pub use win::{WindowsMachine, WindowsProcesses};
+#[cfg(windows)]
+pub use win_focus::FocusWatcher;
 
 #[cfg(test)]
 mod tests {

@@ -64,7 +64,12 @@ impl Mock {
                 participation_status: ParticipationStatus::Pending,
                 deadline: (SystemTime::now() + Duration::from_secs(3600)).into(),
                 version: 1,
-                items: json!([{"id":"10000000-0000-4000-8000-000000000001","name":"Synthetic AI","category":"program","source":"catalog","rules":{"process_names":["synthetic-ai.exe"],"domains":["synthetic.invalid"]}}]),
+                // Um item por tipo de regra de processo, para os cenários do provocador (T11).
+                items: json!([
+                    {"id":"10000000-0000-4000-8000-000000000001","name":"Synthetic AI","category":"program","source":"catalog","rules":{"process_names":["synthetic-ai.exe"],"domains":["synthetic.invalid"]}},
+                    {"id":"10000000-0000-4000-8000-000000000002","name":"Synthetic Renamed","category":"program","source":"catalog","rules":{"original_names":["ping.exe"]}},
+                    {"id":"10000000-0000-4000-8000-000000000003","name":"Synthetic CLI","category":"program","source":"catalog","rules":{"command_line_contains":["@synthetic/cli"]}}
+                ]),
                 bad_signature: false,
                 mode: Mode::Accept,
                 event_requests: Vec::new(),

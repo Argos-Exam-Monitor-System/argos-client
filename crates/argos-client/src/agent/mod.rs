@@ -4,7 +4,7 @@ mod engine;
 mod store;
 
 pub use api::{Api, ApiError};
-pub use engine::{Agent, AgentError, AgentView, RuntimeStatus};
+pub use engine::{Agent, AgentError, AgentView, Monitoring, RuntimeStatus};
 pub use store::{Context, Queue, QueueError};
 
 /// Não serializável e sem Debug do conteúdo.
