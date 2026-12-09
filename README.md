@@ -154,6 +154,9 @@ cargo run -p argos-client
   Para trocar de versão, feche o anterior pelo Gerenciador de Tarefas (`argos-client.exe`).
 - Outro endereço do Keycloak: defina `ARGOS_KEYCLOAK_ISSUER` (padrão
   `http://localhost:8081/realms/argos-dev`). Fora de `localhost`, o endereço tem de ser `https`.
+- Os prints vão para o Serviço de Evidências na mesma origem da API, em `/evidence/`. Só no
+  desenvolvimento, com o serviço em outra porta, defina `ARGOS_EVIDENCE_BASE_URL` (por exemplo
+  `http://localhost:8082/evidence/`). Vale a mesma regra: `https`, ou `http` só em `localhost`.
 
 As páginas são servidas pelo próprio cliente em `http://127.0.0.1:{porta}`, numa porta livre, e
 só abrem pelo ícone: cada clique cria um link de uso único que dá ao navegador o cookie das
@@ -344,6 +347,78 @@ itens segue o formato que a API entrega ao cliente. Ao contrário do ensaio, a s
 endereço, título de janela e linha de comando: serve para depurar na máquina de quem roda, não
 para colar em issue ou PR. A fila fica numa pasta temporária, apagada ao sair pelo Ctrl+C.
 Também é ferramenta de teste e não entra no MSI.
+
+## Prints e envio ao Serviço de Evidências (T25)
+
+Quando um alerta pede print e o monitoramento está autorizado, o cliente captura todos os
+monitores de uma vez, numa única imagem. Uma varredura com vários alertas faz uma só captura,
+e cada evento recebe o seu `evidence_id`. A imagem tem até 1920 px de largura, sem aumentar a
+original. O JPEG começa com qualidade 80% e desce até 40% para caber em 2.000.000 bytes; se
+não couber, o alerta segue sem print. A captura usa só a crate `windows` (GDI e WIC), sem
+dependência nova.
+
+O evento e o print entram juntos na fila SQLite, na mesma transação. O print só sai depois de
+a API aceitar o evento (`202`). Ele vai para `POST /evidence/{evidence_id}` com o token da
+prova, que chega em cada heartbeat e fica só na memória. O cliente não tem credencial nem
+endereço do MinIO ou do RabbitMQ.
+
+| Resposta do serviço | O que o cliente faz |
+| --- | --- |
+| `201` ou `200` (reenvio do mesmo print) | Apaga a imagem da fila |
+| `401` | Espera o próximo heartbeat trazer outro token |
+| `429`, `503`, `5xx` ou sem rede | Tenta de novo com espera crescente, respeitando `Retry-After` |
+| `400`, `403`, `409`, `413`, `415`, `422` | Recusa definitiva: apaga a imagem e registra um alerta de integridade com `reason` `evidence_refused` |
+
+Depois do horário-limite, os prints de eventos anteriores ao fim ainda podem sair por 10 minutos.
+Passado isso, o cliente apaga a imagem e a API mostra o print como não recebido. A fila de
+prints guarda até 500 MB; acima disso, os mais antigos que esperam envio saem para dar lugar.
+
+O print é a tela inteira de quem faz a prova: vai só para a fila local e para o serviço, nunca
+para log ou saída do cliente. O log traz só contagens e códigos de resposta.
+
+Para ver a captura na sua máquina, sem gravar nem enviar a imagem:
+
+```powershell
+cargo run -p argos-client --example capture_probe -- 5   # 5 capturas; mostra largura, altura, KB e tempo
+```
+
+No `live_monitor`, o alerta com print aparece com `[com print]`. A linha "print recebido pelo
+serviço" mostra o tamanho que chegou ao `argos-mock`. Ao sair, o resumo mostra quantas capturas
+houve e a mais demorada.
+
+O ensaio contra a pilha real usa o mesmo arranjo da T24 e os mesmos requisitos. Os prints são
+sintéticos: o adaptador `protocol_probe` desenha a imagem e a passa pelo mesmo codificador da
+captura real.
+
+```powershell
+python tests/t25/run_real_evidence.py
+```
+
+Ele leva cerca de 20 minutos, dos quais 10 são a espera real do vencimento depois do fim da
+prova. Confere:
+
+- o hash e a chave `sessoes/{sessão}/{participação}/{id}.jpg` do print baixado pela API;
+- o estado `received`;
+- o serviço parado e religado;
+- a resposta perdida e o `429`;
+- o reinício do cliente;
+- a imagem alterada na fila, recusada com `422`;
+- o envio depois do fim (`received_late`) e o vencimento (`not_received`);
+- a auditoria de credenciais.
+
+`T25_STACK_ROOT` aponta para outra pasta com a infra e os repositórios irmãos, e `T25_OUTPUT`
+muda onde ficam a fila sintética e o `results.jsonl`. Ao terminar, o ensaio para só o projeto
+dele e preserva os volumes.
+
+Limites conhecidos:
+
+- Um reinício do cliente depois do fim perde os prints não enviados, porque o token da prova
+  só existe em memória.
+- A captura e o envio rodam no processo da bandeja até a T32.
+- Dois monitores Full HD lado a lado viram uma imagem de 1920×540.
+
+A [SPEC-013](docs/specs/013-prints-e-envio-de-evidencias.md) registra as decisões, os resultados
+e os demais limites.
 
 ## Antes de abrir um PR
 
