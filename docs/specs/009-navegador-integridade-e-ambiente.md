@@ -367,12 +367,12 @@ A D-03 só fica completa quando os três lados mudam. Os dois PRs abaixo foram a
 
 | Repositório | Mudança |
 | --- | --- |
-| argos-backend | `Blacklist.matchesUrl`: `urls` por trecho contido, ignorando termo vazio, com os testes. Enquanto isso não entra, o alerta por termo que não está no começo do endereço chega marcado como divergência de classificação. [PR #57](https://github.com/Argos-Exam-Monitor-System/argos-backend/pull/57) |
+| argos-backend | `Blacklist.matchesUrl`: `urls` por trecho contido, ignorando termo vazio, e o domínio comparado sem o ponto final, com os testes. O item livre de site do preset é gravado como o navegador mostra o endereço: sem protocolo, sem `www.` no começo, sem ponto final no domínio, sem o trecho depois de `#` e sem barra no fim. Enquanto isso não entra, o alerta por termo que não está no começo do endereço chega marcado como divergência de classificação. [PR #57](https://github.com/Argos-Exam-Monitor-System/argos-backend/pull/57) |
 | argos-infra (`docs/project`) | Contrato de eventos: `browser_url_changed` passa a dizer "trecho contido"; campos de `data` dos eventos desta spec. Registro das decisões D-01 a D-06 e da P-09. [PR #70](https://github.com/Argos-Exam-Monitor-System/argos-infra/pull/70) |
 
 ### Limitações conhecidas
 
-- **L-01.** Termo escrito com `https://` ou `www.` não bate no Chrome, que esconde os dois. Termos devem ser escritos sem eles. Regra de domínio não é afetada.
+- **L-01.** Termo do catálogo escrito com `http://` ou `www.` não bate no Chrome, que esconde o `www.` e mostra a página `http://` como `https://`. O item livre de site do preset não tem esse problema: a API tira o protocolo e o `www.` ao montar a blacklist da sessão (backend, PR #57). Regra de domínio não é afetada, e o domínio com ponto final (`chatgpt.com.`) é comparado sem ele, no cliente e na API.
 - **L-02.** Página `http://` sai como `https://`, porque o navegador não mostra o protocolo.
 - **L-03.** Perfil do navegador em pasta fora do padrão (`--user-data-dir`) não tem as extensões lidas. A leitura do endereço não é afetada, e a linha de comando do navegador aparece no evento de processo da T11.
 - **L-04.** As quatro extensões de navegador do catálogo (Sider, Monica, Merlin e MaxAI) estão sem id. O cliente detecta a extensão, mas ela só vira alerta quando o catálogo tiver os ids. Pendência do backend, já registrada nas decisões do projeto. As do VS Code têm id e alertam.

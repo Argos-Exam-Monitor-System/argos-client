@@ -396,6 +396,9 @@ mod environment {
             // Domínio parecido não é o domínio.
             ("evilsynthetic-ai.invalid", RECORD),
             ("synthetic-ai.invalid.outro.invalid", RECORD),
+            // O ponto final do domínio abre o mesmo site e não escapa da regra.
+            ("synthetic-ai.invalid./c/1", alert("Synthetic AI")),
+            ("chat.SYNTHETIC-AI.invalid.", alert("Synthetic AI")),
             // O termo vale em qualquer ponto do endereço, sem diferenciar maiúsculas.
             ("exemplo.invalid/proibido/1", alert("Synthetic Term")),
             ("exemplo.invalid/a/PROIBIDO", alert("Synthetic Term")),
@@ -410,6 +413,22 @@ mod environment {
             assert_eq!(kinds(&opened), ["browser_url_changed"], "{shown}");
             assert_eq!(classified(&opened[0], Some(&list)), expected, "{shown}");
         }
+    }
+
+    /// A regra escrita com ponto final também vale para o domínio sem ele.
+    #[test]
+    fn domain_rule_written_with_a_final_dot_still_matches() {
+        let list = blacklist(
+            1,
+            json!([item("Com ponto", json!({"domains": ["exemplo.invalid."]}))]),
+        );
+        let mut machine = browsing(Some(&list));
+        let opened = machine.browsers(vec![chrome("app.exemplo.invalid/x")], Some(&list));
+        assert_eq!(classified(&opened[0], Some(&list)), alert("Com ponto"));
+        let only_dot = blacklist(1, json!([item("Só ponto", json!({"domains": ["."]}))]));
+        let mut machine = browsing(Some(&only_dot));
+        let opened = machine.browsers(vec![chrome("exemplo.invalid")], Some(&only_dot));
+        assert_eq!(classified(&opened[0], Some(&only_dot)), RECORD);
     }
 
     #[test]

@@ -90,12 +90,12 @@ pub fn classify_event(
                     .any(|term| !term.is_empty() && lower(candidate).contains(&lower(term)))
                     || url::Url::parse(candidate)
                         .ok()
-                        .and_then(|url| url.host_str().map(str::to_owned))
+                        .and_then(|url| url.host_str().map(|host| lower(without_final_dot(host))))
                         .is_some_and(|host| {
                             rule_strings(&item.rules, "domains").any(|domain| {
+                                let domain = lower(without_final_dot(domain));
                                 !domain.is_empty()
-                                    && (host.eq_ignore_ascii_case(domain)
-                                        || lower(&host).ends_with(&format!(".{}", lower(domain))))
+                                    && (host == domain || host.ends_with(&format!(".{domain}")))
                             })
                         })
             }),
@@ -140,6 +140,11 @@ fn equal_rule(data: &Map<String, Value>, field: &str, rules: &Value, rule: &str)
     text(data, field).is_some_and(|candidate| {
         rule_strings(rules, rule).any(|value| case_equal(candidate, value))
     })
+}
+/// Domínio sem o ponto final: `chatgpt.com.` é o mesmo site que `chatgpt.com`
+/// (SPEC-009, D-03). Tira um ponto só, como a API.
+fn without_final_dot(host: &str) -> &str {
+    host.strip_suffix('.').unwrap_or(host)
 }
 fn lower(value: &str) -> String {
     value.to_lowercase()
