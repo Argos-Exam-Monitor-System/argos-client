@@ -45,8 +45,8 @@ Um workspace Cargo com seis crates em `crates/`:
 | Crate | Tipo | O que faz |
 |---|---|---|
 | `argos-common` | biblioteca | Classificação e HMAC encadeado dos eventos (T16); SHA-256 de prints previsto na T25 |
-| `argos-rules` | biblioteca | Classificador: achado vira registro ou alerta. Regras dos modos Processos e Janelas: o que mudou entre duas leituras, quais processos formam um programa e quando o alerta pede captura (T11). **Não usa nada do Windows** |
-| `argos-collectors` | biblioteca | Leituras do Windows atrás de traits: inventário inicial, processos, janela em foco e janelas ocultas da captura (T11). Os demais modos entram nas tarefas seguintes |
+| `argos-rules` | biblioteca | Classificador: achado vira registro ou alerta. Regras dos modos de coleta: o que mudou entre duas leituras, quais processos formam um programa, como o texto da barra vira endereço e quando o alerta pede captura (T11, T18 e T31). **Não usa nada do Windows** |
+| `argos-collectors` | biblioteca | Leituras do Windows atrás de traits: inventário inicial, processos, janela em foco e janelas ocultas da captura (T11); endereço do Chrome e do Edge, depurador, relógio, sessão, extensões, monitores e unidades (T18 e T31) |
 | `argos-client` | executável | O programa do aluno: junta tudo, faz login, mostra o ícone e envia |
 | `argos-provoker` | executável | Ferramenta de teste: simula as colas numa máquina de teste, um cenário por vez |
 | `argos-mock` | executável | Servidor de mentira que finge ser a API, para testar sem o backend |
@@ -175,8 +175,9 @@ anteriormente autorizado até seu prazo. Eventos usam UUID, sequência e HMAC im
 retentativas. O remetente envia até 50 por vez, sem concorrência entre lotes, respeitando
 `429`/`503` e `Retry-After`. O cliente não recebe credenciais de banco, broker ou MinIO.
 
-O snapshot Windows lê processos, monitores, interfaces, proxy e manifests de extensões dos
-perfis padrão Chrome/Edge e VS Code/Insiders do aluno. Não lê histórico, cookies ou cofres de
+O snapshot Windows lê processos, monitores, interfaces, proxy, as extensões habilitadas nos
+perfis padrão do Chrome/Edge (pela lista de extensões do arquivo de preferências do perfil) e
+os manifests das extensões do VS Code/Insiders do aluno. Não lê histórico, cookies ou cofres de
 senhas. Remove credenciais e parâmetros das URLs de proxy antes de enviar o inventário.
 A leitura é feita por chamadas do próprio Windows em `argos-collectors` (`win_snapshot.rs`),
 sem abrir outro processo; a resolução dos monitores é a do modo de vídeo, em pixels reais.
@@ -263,6 +264,72 @@ que abriu. A saída mostra tipo, classificação, item e nomes de campos de cada
 só de processos e janelas do provocador. `modes_probe` é ferramenta de teste e não entra no
 MSI. A [SPEC-007](docs/specs/007-modos-processos-e-janelas.md) registra as decisões, os
 resultados do ensaio, o custo medido e os limites.
+
+## Modos Navegador, Integridade, Extensões e Dispositivos (T18 e T31, em parte)
+
+Entram na mesma varredura de 1 segundo da T11, com as mesmas regras: só com o monitoramento
+autorizado, e o que cada leitura vira é decidido em `argos-rules`, sem nada do Windows.
+
+| Achado | Evento | Classificação |
+|---|---|---|
+| Endereço da aba ativa de uma janela do Chrome ou do Edge mudou | `browser_url_changed` com `browser`, `url` e `pid`; `focused` quando a janela estava em foco | Alerta se o domínio é de um item da blacklist (ou subdomínio dele) ou se o endereço contém um termo da regra `urls`; senão registro |
+| Página da blacklist já aberta na partida ou na troca de versão da blacklist | `browser_url_changed` com `already_open` | Alerta |
+| Janela da página da blacklist em foco, no máximo a cada 2 minutos por item | `browser_url_changed` com `still_active`, que pede a captura | Alerta |
+| Depurador anexado ao cliente | `debugger_attached` | Sempre alerta |
+| Relógio do computador alterado em mais de 5 segundos, ou fuso trocado | `clock_changed` com `kind` (`clock` ou `timezone`) e o deslocamento ou os dois fusos | Sempre alerta |
+| Sessão do Windows bloqueada | `windows_session_locked` | Sempre alerta, sem pedido de captura |
+| Extensão habilitada no Chrome ou no Edge, ou instalada no VS Code, durante a sessão | `browser_extension_detected` e `vscode_extension_detected` com `extension_id`, `name` e `version` | Alerta se o id está na blacklist; senão registro |
+| Monitor a mais | `monitor_connected` com `monitors` e `previous` | Sempre alerta |
+| Pendrive, cartão ou disco externo | `removable_storage_connected` com `drive`, `kind` e `bus` | Sempre registro |
+
+O endereço é o texto da barra de endereço de cada janela do Chrome e do Edge, inclusive a que
+está atrás de outra, minimizada ou anônima. Ele é lido pela UI Automation, a interface dos
+leitores de tela, em uma thread própria: a varredura espera a resposta por até 300 ms e segue
+sem os dados do navegador quando ele não responde. O conteúdo da página não é percorrido. Texto
+que a pessoa digita na barra e não vira página não gera evento. O navegador esconde `https://`
+(e o Chrome, também `www.`): o cliente repõe só o protocolo, tira usuário, senha e o trecho
+depois de `#`, e corta em 2.048 caracteres. Termo da regra `urls` deve ser escrito sem
+`https://` e sem `www.`.
+
+As extensões do navegador são as habilitadas, lidas da lista de extensões do arquivo de
+preferências de cada perfil padrão; as do VS Code, as instaladas. A conferência é feita a cada
+5 segundos e relê só o arquivo que mudou. Da unidade de armazenamento só se lê a letra, o tipo
+e por onde está ligada.
+
+Ficam fora desta entrega o painel lateral de IA do navegador, a troca de usuário do Windows, a
+troca de rede, o proxy e a detecção de cliente dentro de máquina virtual. Endereço e nome de
+extensão vão só para a fila e para a API, nunca para log ou saída do cliente.
+
+Cenários do provocador:
+
+```powershell
+cargo run -p argos-provoker -- navegador chrome exemplo.invalid/pagina 10         # Chrome com perfil temporário nesse endereço
+cargo run -p argos-provoker -- navegador edge exemplo.invalid/pagina atras 10     # o endereço aparece na janela que está atrás de outra
+cargo run -p argos-provoker -- navegador chrome exemplo.invalid/pagina anonima    # janela anônima; InPrivate no Edge
+cargo run -p argos-provoker -- depurador 1234 5                                   # anexa-se ao processo 1234 e solta, sem encerrá-lo
+cargo run -p argos-provoker -- fuso 10                                            # troca o fuso do Windows e devolve o anterior
+cargo run -p argos-provoker -- bloqueio                                           # bloqueia a sessão, como Win + L
+```
+
+`navegador` abre o navegador instalado com um perfil temporário, fecha só o que abriu e apaga
+o perfil; nome terminado em `.invalid` não sai para a rede. `fuso` e `bloqueio` mexem na
+máquina de quem roda: o primeiro mostra o comando para devolver o fuso à mão caso seja
+interrompido. Extensão, monitor, pendrive e relógio não têm cenário e são testes manuais.
+
+O ensaio dos modos novos usa o mesmo `Agent` e o mesmo `Monitor` da bandeja, os coletores
+reais, o `argos-mock` e o provocador:
+
+```powershell
+cargo build -p argos-provoker
+cargo run -p argos-client --example environment_probe -- target\debug\argos-provoker.exe
+```
+
+Ele leva cerca de 6 minutos e abre e fecha janelas do Chrome e do Edge com perfil temporário
+em endereços `.invalid`; enquanto roda, não use essas janelas. A saída mostra o endereço só
+quando é do próprio ensaio; o que vier das outras janelas, extensões e unidades da máquina
+aparece como contagem. `environment_probe` é ferramenta de teste e não entra no MSI. A
+[SPEC-009](docs/specs/009-navegador-integridade-e-ambiente.md) registra as decisões, os
+resultados do ensaio, os tempos medidos e os limites.
 
 ## Antes de abrir um PR
 
