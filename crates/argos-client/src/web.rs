@@ -100,6 +100,8 @@ struct Inner {
     /// Valor do cookie de sessão que vale agora; `None` até a primeira abertura.
     session: Option<String>,
     enrolling: bool,
+    /// Um "Sair da sessão" em andamento: o segundo clique não pede outra saída.
+    leaving: bool,
 }
 
 /// Abre a porta do servidor local: `127.0.0.1`, porta livre escolhida pelo sistema.

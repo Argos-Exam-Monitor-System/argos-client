@@ -30,8 +30,9 @@ Arquitetura decidida em `PT-PD-06` e `0312-MSI`:
   administrador** e separada da conta do aluno. Ele guarda a chave HMAC só em memória, mantém a
   fila local e faz o envio à API. O serviço inicia com o Windows.
 - O **agente de tela** (print, janelas e navegador) e a **bandeja** (login, aviso e código) rodam
-  na **conta do aluno**, com DACL no processo; o encerramento deles gera alerta pelo serviço. A
-  bandeja entrega o token ao serviço por um named pipe local.
+  na **conta do aluno**. Quem impede o aluno de encerrar o cliente é o ambiente dos laboratórios
+  (SPEC-015, D-02); a queda deles gera alerta pelo serviço. A bandeja entrega o token ao serviço
+  por um named pipe local.
 - O **aluno usa o cliente sem ser administrador**: a bandeja abre no login dele, e a instalação
   já foi feita pelo administrador.
 
@@ -419,6 +420,52 @@ Limites conhecidos:
 
 A [SPEC-013](docs/specs/013-prints-e-envio-de-evidencias.md) registra as decisões, os resultados
 e os demais limites.
+
+## Saída da sessão, limpeza local e reinício sem rede (T32, entrega 1)
+
+**Sair da sessão (`PT-PD-05`).** Com a prova em andamento, o menu da bandeja ganha "Sair da
+sessão". Ele abre uma página local de confirmação. Confirmada a saída, o cliente:
+
+1. envia os eventos pendentes, até não sobrar nenhum;
+2. chama `POST /participations/{id}/leave`;
+3. com `200`, ou `409` de participação já encerrada, para a coleta e mostra "Participação
+   encerrada".
+
+Sem rede ou com outra falha, a página avisa que o monitoramento continua, e nada muda. Os prints
+pendentes seguem saindo depois da saída, dentro do prazo do token da prova.
+
+**Limpeza local (RNF-27).** Numa conexão encerrada, sem evento nem print esperando envio, o
+cliente apaga os eventos confirmados e as linhas dos prints já resolvidos. A fila usa
+`secure_delete`, e o WAL é esvaziado logo depois. Ficam o registro da conexão, para o cliente
+continuar mostrando "encerrada", e os eventos que a API recusou em definitivo.
+
+**Reinício sem rede (`PT-PD-06` rede, RF-22).** A cada heartbeat aceito, o cliente grava o
+horário da API e se a coleta estava autorizada. Ao abrir sem login e sem conseguir falar com a
+API, ele retoma a coleta da prova em andamento do mesmo usuário do Windows, se:
+
+- a conexão não terminou e a coleta estava autorizada no último heartbeat;
+- o relógio do computador não está atrás do último horário da API, com 5 s de tolerância;
+- o relógio do computador está antes do horário-limite gravado.
+
+Na retomada, os eventos saem sem HMAC, com a sequência contínua, e a coleta para no horário-limite
+gravado. Quando a rede volta, o aluno entra de novo; o heartbeat entrega uma chave nova a partir
+da próxima sequência, e a API registra `client_restarted_offline`. A premissa é que o aluno sem
+administrador não muda o relógio do Windows.
+
+O ensaio contra a pilha real usa o mesmo arranjo e os mesmos requisitos da T25. A rede cai num
+proxy local entre o cliente e a pilha, sem mexer na máquina:
+
+```powershell
+python tests/t32/run_real_exit.py
+```
+
+Ele confere a saída com os pendentes enviados antes, o print depois da saída, a limpeza, a saída
+sem rede, o reinício sem rede com `client_restarted_offline` e o CT-100 nas duas direções. Cada
+print, o enviado depois da saída e o capturado sem rede, é conferido na API (`received`, com o
+SHA-256 declarado), no JPEG baixado pela API, que o lê no MinIO, e na chave do objeto.
+`T32_STACK_ROOT` e `T32_OUTPUT` funcionam como na T25. A
+[SPEC-015](docs/specs/015-protecao-horario-limite-e-instalador.md) registra as decisões e os
+resultados.
 
 ## Antes de abrir um PR
 

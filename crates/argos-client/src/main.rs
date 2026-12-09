@@ -65,6 +65,16 @@ fn run_tray() -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&agent),
             Arc::new(argos_collectors::WindowsSnapshot),
         );
+        // Reinício sem rede (SPEC-015, P-04): sem login e sem falar com a API, retoma a
+        // coleta da prova em andamento deste usuário do Windows, com o relógio daqui.
+        if let Some(user) = argos_collectors::current_windows_user() {
+            let agent = Arc::clone(&agent);
+            runtime.spawn(async move {
+                if matches!(agent.resume_offline(&user).await, Ok(true)) {
+                    eprintln!("ARGOS: sem rede; a coleta da prova em andamento foi retomada.");
+                }
+            });
+        }
         // Só leem a máquina enquanto o monitoramento está autorizado.
         let monitor = argos_client::monitor::Monitor::start(
             Arc::clone(&agent),
