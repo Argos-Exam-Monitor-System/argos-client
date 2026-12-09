@@ -4,8 +4,8 @@
 //! foco. As regras dizem o que virou evento e o agente grava na fila. Fora do
 //! monitoramento autorizado a máquina não é lida.
 //!
-//! Linha de comando, título de janela e endereço do navegador seguem só para a
-//! fila: nada daqui vai para log ou para a saída do cliente.
+//! Linha de comando, título de janela, endereço do navegador e o print da tela
+//! seguem só para a fila: nada daqui vai para log ou para a saída do cliente.
 
 use std::{
     sync::{
@@ -20,7 +20,7 @@ use std::{
 use argos_collectors::{
     BrowserKind, BrowserSeen, ConcealedWindow, DesktopSeen, DevicesSeen, DriveBusSeen, DriveSeen,
     ExtensionHost, ExtensionOrigin, ExtensionSeen, IntegritySeen, Machine, ProcessFacts,
-    ProcessSeen, WindowSeen,
+    ProcessSeen, Screenshot, WindowSeen,
 };
 use argos_common::{Observation, VerifiedBlacklist};
 use argos_rules::{
@@ -45,12 +45,15 @@ enum Signal {
     Stop,
 }
 
-/// Custo das varreduras, para conferir que o intervalo de 1 segundo não pesa.
+/// Custo das varreduras, para conferir que o intervalo de 1 segundo não pesa. O
+/// print é contado à parte (SPEC-013, 7.2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScanCost {
     pub scans: u64,
     pub total: Duration,
     pub longest: Duration,
+    pub captures: u64,
+    pub longest_capture: Duration,
 }
 
 #[derive(Default)]
@@ -58,14 +61,26 @@ struct Counters {
     scans: AtomicU64,
     total_micros: AtomicU64,
     longest_micros: AtomicU64,
+    captures: AtomicU64,
+    longest_capture_micros: AtomicU64,
+}
+
+fn micros(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX)
 }
 
 impl Counters {
     fn add(&self, elapsed: Duration) {
-        let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        let micros = micros(elapsed);
         self.scans.fetch_add(1, Ordering::Relaxed);
         self.total_micros.fetch_add(micros, Ordering::Relaxed);
         self.longest_micros.fetch_max(micros, Ordering::Relaxed);
+    }
+
+    fn add_capture(&self, elapsed: Duration) {
+        self.captures.fetch_add(1, Ordering::Relaxed);
+        self.longest_capture_micros
+            .fetch_max(micros(elapsed), Ordering::Relaxed);
     }
 }
 
@@ -112,6 +127,10 @@ impl Monitor {
             scans: self.counters.scans.load(Ordering::Relaxed),
             total: Duration::from_micros(self.counters.total_micros.load(Ordering::Relaxed)),
             longest: Duration::from_micros(self.counters.longest_micros.load(Ordering::Relaxed)),
+            captures: self.counters.captures.load(Ordering::Relaxed),
+            longest_capture: Duration::from_micros(
+                self.counters.longest_capture_micros.load(Ordering::Relaxed),
+            ),
         }
     }
 }
@@ -202,11 +221,26 @@ fn run(
                 .modes
                 .focus_changed(machine.focused().map(focused), now_ms)
         };
+        // Uma captura por volta, dividida entre os alertas que pedem print: cada um
+        // ganha a própria evidência com a mesma imagem (SPEC-013, P-08).
+        let mut shot: Option<Option<Screenshot>> = None;
         for finding in findings {
-            // A captura pedida em `finding.capture` entra com a T25 (SPEC-007, D-01);
-            // até lá o evento segue sem evidência.
+            let print = if finding.capture {
+                shot.get_or_insert_with(|| {
+                    let started = Instant::now();
+                    let taken = machine.capture();
+                    counters.add_capture(started.elapsed());
+                    taken
+                })
+                .as_ref()
+            } else {
+                None
+            };
             let observation = Observation::new(finding.event_type, finding.data);
-            if runtime.block_on(agent.record(observation)).is_err() {
+            let recorded = runtime.block_on(
+                agent.record_with_print(observation, print.map(|shot| shot.jpeg.as_slice())),
+            );
+            if recorded.is_err() {
                 // Autorização encerrada ou fila indisponível: para e recomeça do
                 // zero quando o monitoramento voltar.
                 watch = None;

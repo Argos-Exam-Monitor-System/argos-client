@@ -19,7 +19,7 @@ mod monitor {
     use argos_collectors::{
         BrowserKind, BrowserSeen, CollectError, ConcealedWindow, DesktopSeen, DevicesSeen,
         DriveBusSeen, DriveSeen, ExtensionHost, ExtensionOrigin, ExtensionSeen, IntegritySeen,
-        Machine, ProcessFacts, ProcessSeen, TimeZoneSeen, WindowSeen,
+        Machine, ProcessFacts, ProcessSeen, Screenshot, TimeZoneSeen, WindowSeen,
     };
     use argos_common::*;
     use argos_mock::Mock;
@@ -44,6 +44,9 @@ mod monitor {
         /// Leituras de navegador, integridade e dispositivos.
         environment_reads: u64,
         extension_reads: u64,
+        /// Print que a máquina devolve; `None` é a captura que falhou.
+        screen: Option<Screenshot>,
+        captures: u64,
     }
 
     #[derive(Clone, Default)]
@@ -92,6 +95,11 @@ mod monitor {
             let mut script = self.0.lock().unwrap();
             script.environment_reads += 1;
             script.devices.clone()
+        }
+        fn capture(&mut self) -> Option<Screenshot> {
+            let mut script = self.0.lock().unwrap();
+            script.captures += 1;
+            script.screen.clone()
         }
     }
 
@@ -473,6 +481,84 @@ mod monitor {
         assert_eq!(events[0].fields.blacklist_item, None);
         assert_eq!(field(&events[0], "affinity"), "exclude_from_capture");
         assert_eq!(field(&events[0], "width"), 300);
+    }
+
+    fn hidden(handle: u64, pid: u32) -> ConcealedWindow {
+        ConcealedWindow {
+            handle,
+            pid,
+            process_name: Some("overlay.exe".into()),
+            path: Some(r"C:\Synthetic\overlay.exe".into()),
+            title: "Synthetic overlay".into(),
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+            affinity: 0x11,
+        }
+    }
+
+    /// Print sintético, do mesmo codificador do print real, sem ler a tela.
+    fn screen() -> Screenshot {
+        let pixels: Vec<u8> = (0..32 * 16).flat_map(|i| [i as u8, 90, 200, 0]).collect();
+        argos_collectors::encode_print(&pixels, 32, 16).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn alerts_of_the_same_scan_share_one_capture_with_one_evidence_each() {
+        let f = Fixture::new().await;
+        f.machine.0.lock().unwrap().screen = Some(screen());
+        let _monitor = f.monitor(FAST);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            f.machine.0.lock().unwrap().captures,
+            0,
+            "sem autorização, sem print"
+        );
+        f.authorize().await;
+        f.machine.settle().await;
+        f.machine.0.lock().unwrap().desktop.concealed = vec![hidden(9, 400), hidden(10, 401)];
+        f.machine.settle().await;
+        let events = f.events().await;
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            f.machine.0.lock().unwrap().captures,
+            1,
+            "uma captura por volta"
+        );
+        let ids: Vec<_> = events
+            .iter()
+            .map(|e| e.fields.evidence_id.unwrap())
+            .collect();
+        assert_ne!(
+            ids[0], ids[1],
+            "cada evento com a própria evidência (EVD-022)"
+        );
+        assert_eq!(
+            events[0].fields.evidence_sha256,
+            events[1].fields.evidence_sha256
+        );
+        assert!(f.agent.flush_prints().await.unwrap());
+        assert!(f.agent.flush_prints().await.unwrap());
+        let control = f.mock.control.lock().unwrap();
+        let sent: Vec<_> = control.prints.iter().map(|print| print.id).collect();
+        assert_eq!(sent, ids);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_capture_leaves_the_alert_without_a_print() {
+        let f = Fixture::new().await;
+        f.authorize().await;
+        let _monitor = f.monitor(FAST);
+        f.machine.settle().await;
+        f.machine.0.lock().unwrap().desktop.concealed = vec![hidden(9, 400)];
+        f.machine.settle().await;
+        let events = f.events().await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].fields.classification, Some(Classification::Alert));
+        assert_eq!(events[0].fields.evidence_id, None);
+        assert_eq!(f.machine.0.lock().unwrap().captures, 1);
+        assert_eq!(f.agent.view().await.unwrap().pending_prints, 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]

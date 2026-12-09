@@ -29,14 +29,16 @@ pub trait ProcessCollector {
 mod machine;
 pub use machine::{
     BrowserKind, BrowserSeen, ConcealedWindow, DesktopSeen, DevicesSeen, DriveBusSeen, DriveSeen,
-    ExtensionHost, ExtensionOrigin, ExtensionSeen, IntegritySeen, Machine, ProcessFacts,
-    ProcessSeen, TimeZoneSeen, WindowSeen,
+    ExtensionHost, ExtensionOrigin, ExtensionSeen, IntegritySeen, Machine, PRINT_LIMIT,
+    PRINT_QUALITIES, PRINT_WIDTH, ProcessFacts, ProcessSeen, Screenshot, TimeZoneSeen, WindowSeen,
 };
 
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
 mod win_browser;
+#[cfg(windows)]
+mod win_capture;
 #[cfg(windows)]
 mod win_devices;
 #[cfg(windows)]
@@ -52,6 +54,8 @@ mod win_windows;
 
 #[cfg(windows)]
 pub use win::{WindowsMachine, WindowsProcesses};
+#[cfg(windows)]
+pub use win_capture::encode_print;
 #[cfg(windows)]
 pub use win_focus::FocusWatcher;
 

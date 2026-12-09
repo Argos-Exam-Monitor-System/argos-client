@@ -181,6 +181,23 @@ pub struct DevicesSeen {
     pub drives: Option<Vec<DriveSeen>>,
 }
 
+/// Largura máxima do print, em pixels (RNF-28).
+pub const PRINT_WIDTH: u32 = 1920;
+/// Tamanho máximo do print, em bytes: 2 MB contados como 2.000.000, como no
+/// Serviço de Evidências (RNF-28; argos-evidence, SPEC-001, P-01).
+pub const PRINT_LIMIT: usize = 2_000_000;
+/// Qualidades do JPEG, da preferida à última tentativa antes de desistir do print
+/// (SPEC-013, P-02).
+pub const PRINT_QUALITIES: [f32; 5] = [0.8, 0.7, 0.6, 0.5, 0.4];
+
+/// Print da tela inteira, em JPEG. Sem `Debug`: a imagem é a tela do aluno.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Screenshot {
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Leituras que os modos de coleta pedem à máquina.
 pub trait Machine: Send {
     /// Lista leve de todos os processos.
@@ -202,4 +219,8 @@ pub trait Machine: Send {
     fn extensions(&mut self) -> Option<Vec<ExtensionSeen>>;
     /// Monitores ativos e unidades de armazenamento ligadas por fora.
     fn devices(&mut self) -> DevicesSeen;
+    /// Print de todos os monitores numa imagem só. `None` quando a tela não pôde ser
+    /// copiada (área de trabalho segura, sessão bloqueada) ou o JPEG não coube no
+    /// limite: o evento segue sem print.
+    fn capture(&mut self) -> Option<Screenshot>;
 }

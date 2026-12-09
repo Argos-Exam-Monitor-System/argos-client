@@ -9,8 +9,9 @@
 //! - `--registros`: mostra também os registros, que são muitos. Sem ele, só os alertas.
 //!
 //! Só para a máquina de quem roda: endereço, título de janela e linha de comando
-//! aparecem na tela. Nada vai para arquivo além da fila do agente, numa pasta
-//! temporária apagada ao sair pelo Ctrl+C.
+//! aparecem na tela. O alerta que pede print captura a tela de verdade e envia ao
+//! `argos-mock`, que guarda só o hash e o tamanho. Nada vai para arquivo além da
+//! fila do agente, numa pasta temporária apagada ao sair pelo Ctrl+C.
 
 mod common;
 
@@ -136,18 +137,23 @@ async fn main() -> Outcome<()> {
     tokio::pin!(stop);
     let mut ticker = tokio::time::interval(SCAN_INTERVAL);
     let mut seen = 0;
+    let mut seen_prints = 0;
     let (mut alerts, mut records) = (0_u64, 0_u64);
     loop {
         tokio::select! {
             _ = &mut stop => break,
             _ = ticker.tick() => {}
         }
-        let _ = agent.flush().await;
-        let fresh = {
+        if agent.flush().await.unwrap_or(0) == 0 {
+            let _ = agent.flush_prints().await;
+        }
+        let (fresh, prints) = {
             let control = control(&mock);
             let fresh = control.accepted[seen..].to_vec();
             seen = control.accepted.len();
-            fresh
+            let prints = control.prints[seen_prints..].to_vec();
+            seen_prints = control.prints.len();
+            (fresh, prints)
         };
         for event in &fresh {
             if is_alert(event) {
@@ -159,9 +165,19 @@ async fn main() -> Outcome<()> {
                 show(event, local);
             }
         }
+        for print in &prints {
+            println!(
+                "              print recebido pelo serviço: {} KB",
+                print.size.div_ceil(1000)
+            );
+        }
     }
 
-    println!("\nParando. {alerts} alertas e {records} registros nesta execução.");
+    let cost = monitor.cost();
+    println!(
+        "\nParando. {alerts} alertas e {records} registros nesta execução; {} print(s), o mais demorado em {:?}.",
+        cost.captures, cost.longest_capture
+    );
     drop(focus);
     drop(monitor);
     for task in &tasks {
@@ -184,7 +200,12 @@ fn show(event: &ClientEvent, local: FixedOffset) {
         ("  ", "registro")
     };
     let item = event.fields.blacklist_item.as_deref().unwrap_or("");
-    println!("{mark} {when}  {class}  {:<28} {item}", kind(event));
+    let print = if event.fields.evidence_id.is_some() {
+        "  [com print]"
+    } else {
+        ""
+    };
+    println!("{mark} {when}  {class}  {:<28} {item}{print}", kind(event));
     let details: Vec<String> = event
         .fields
         .data

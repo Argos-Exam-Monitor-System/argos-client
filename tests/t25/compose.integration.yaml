@@ -1,0 +1,13 @@
+# Somente o ensaio da T25, sobre os overlays da T22 e da T24. A API lê o print no MinIO
+# com o usuário só de leitura dela, para o download do professor e para a conferência
+# que decide "recebida com atraso" e "não recebida".
+services:
+  api:
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_API_ACCESS_KEY: ${MINIO_API_ACCESS_KEY}
+      MINIO_API_SECRET_KEY: ${MINIO_API_SECRET_KEY}
+      MINIO_EVIDENCE_BUCKET: ${MINIO_EVIDENCE_BUCKET}
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully

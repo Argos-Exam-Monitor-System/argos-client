@@ -1,3 +1,4 @@
+use super::store::{NewPrint, PrintState};
 use super::{Api, ApiError, Context, Queue, QueueError, Secret};
 use argos_common::{Classification, *};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -47,6 +48,8 @@ pub struct AgentView {
     /// Contexto de uma participação já encerrada, restaurado do disco nesta execução:
     /// serve para enviar pendências, não para conduzir a interface.
     pub stale: bool,
+    /// Prints da conexão que ainda aguardam envio.
+    pub pending_prints: i64,
 }
 /// O que os modos de coleta consultam antes de cada leitura da máquina.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +113,18 @@ struct State {
     next_send: Option<Instant>,
     send_blocked: bool,
     stale: bool,
+    /// Envio de prints (SPEC-013, 7.4): espera depois de falha temporária e o token
+    /// que o serviço recusou com `401`, guardado só como hash.
+    print_failures: u32,
+    next_print: Option<Instant>,
+    refused_proof: Option<String>,
 }
+/// Depois do horário-limite, o token da prova ainda vale por 10 min, só para
+/// prints pendentes (`014-Q-08`, `PT-PD-02`).
+const PRINT_GRACE: chrono::Duration = chrono::Duration::minutes(10);
+/// Respostas do Serviço de Evidências que recusam o print em definitivo
+/// (SPEC-013, P-04 e P-10).
+const PRINT_REFUSALS: [u16; 6] = [400, 403, 409, 413, 415, 422];
 impl State {
     fn sync_owner(&mut self, auth: &Auth, api: &Api) -> Result<(), AgentError> {
         if self.owner.as_deref() != Some(&auth.owner) {
@@ -149,13 +163,57 @@ impl State {
                         .is_some_and(|(deadline, now)| now < deadline)
             })
     }
-    fn record(&mut self, observation: Observation) -> Result<ClientEvent, AgentError> {
+    /// Grava o evento e, se ele for alerta, o print junto, na mesma transação. O
+    /// print nunca derruba o evento: se a gravação com ele falhar, o evento é gravado
+    /// sem ele (SPEC-013, 7.3).
+    fn record(
+        &mut self,
+        mut observation: Observation,
+        print: Option<&[u8]>,
+    ) -> Result<ClientEvent, AgentError> {
         if !self.allowed() {
             return Err(AgentError::Unauthorized);
         }
         if !observation.is_valid() {
             return Err(AgentError::Invalid);
         }
+        let print = print.filter(|_| {
+            observation.evidence_id.is_none()
+                && argos_rules::classify_event(
+                    &observation.event_type,
+                    &observation.data,
+                    self.blacklist.as_ref(),
+                )
+                .0 == Classification::Alert
+        });
+        let Some(jpeg) = print else {
+            return self.append(observation, None);
+        };
+        let id = Uuid::new_v4();
+        let sha256 = hex::encode(Sha256::digest(jpeg));
+        let plain = observation.clone();
+        observation.evidence_id = Some(id);
+        observation.evidence_sha256 = Some(sha256.clone());
+        let stored = NewPrint {
+            id,
+            sha256: &sha256,
+            jpeg,
+        };
+        match self.append(observation, Some(stored)) {
+            Ok(event) => Ok(event),
+            Err(AgentError::Queue(_)) => {
+                eprintln!("ARGOS: não foi possível guardar o print; o evento segue sem ele.");
+                self.append(plain, None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn append(
+        &mut self,
+        observation: Observation,
+        print: Option<NewPrint<'_>>,
+    ) -> Result<ClientEvent, AgentError> {
+        let with_print = print.is_some();
         let context = self.context.as_ref().ok_or(AgentError::Unauthorized)?;
         let connection = context.connection_id;
         let now = self.now().ok_or(AgentError::Unauthorized)?;
@@ -177,7 +235,7 @@ impl State {
             .map_or(0, VerifiedBlacklist::version);
         let signer = &self.signer;
         let previous = &self.previous;
-        let outcome = self.queue.append(connection, |sequence| {
+        let outcome = self.queue.append(connection, print, |sequence| {
             let fields = EventHmacInput {
                 id: Some(Uuid::new_v4()),
                 connection_id: Some(connection),
@@ -199,7 +257,17 @@ impl State {
             Ok(ClientEvent { fields, hmac })
         });
         let event = match outcome {
-            Ok(event) => event,
+            Ok((event, discarded)) => {
+                if discarded > 0 {
+                    eprintln!(
+                        "ARGOS: {discarded} print(s) antigo(s) descartado(s) por falta de espaço."
+                    );
+                }
+                event
+            }
+            // A tentativa com o print falhou: quem chamou tenta de novo sem ele, antes de
+            // dar a fila por indisponível.
+            Err(error) if with_print => return Err(error.into()),
             Err(error) => {
                 self.authorized = false;
                 self.status = RuntimeStatus::Unavailable;
@@ -222,6 +290,7 @@ pub struct Agent {
     state: AsyncMutex<State>,
     heartbeat_lock: AsyncMutex<()>,
     flush_lock: AsyncMutex<()>,
+    print_lock: AsyncMutex<()>,
     wake: Notify,
 }
 impl Agent {
@@ -253,9 +322,13 @@ impl Agent {
                 next_send: Some(Instant::now()),
                 send_blocked: false,
                 stale: false,
+                print_failures: 0,
+                next_print: None,
+                refused_proof: None,
             }),
             heartbeat_lock: AsyncMutex::new(()),
             flush_lock: AsyncMutex::new(()),
+            print_lock: AsyncMutex::new(()),
             wake: Notify::new(),
         }))
     }
@@ -366,6 +439,10 @@ impl Agent {
             .map(|c| state.queue.counts(c.connection_id).map(|(_, n)| n))
             .transpose()?
             .unwrap_or(0);
+        let pending_prints = ctx
+            .map(|c| state.queue.print_counts(c.connection_id).map(|n| n[0]))
+            .transpose()?
+            .unwrap_or(0);
         Ok(AgentView {
             status: state.status,
             connection_id: ctx.map(|c| c.connection_id),
@@ -379,6 +456,7 @@ impl Agent {
             login_required: auth.expires <= SystemTime::now(),
             issue: state.issue,
             stale: state.stale,
+            pending_prints,
         })
     }
     /// Conexão e versão da blacklist enquanto o monitoramento está autorizado.
@@ -405,10 +483,19 @@ impl Agent {
     }
     /// Retorna somente depois do commit local. O produtor mantém a observação se houver erro.
     pub async fn record(&self, observation: Observation) -> Result<ClientEvent, AgentError> {
+        self.record_with_print(observation, None).await
+    }
+    /// Como `record`, com o JPEG do print que o alerta pediu. O print só entra se o
+    /// evento for alerta na hora de gravar (SPEC-013, P-11).
+    pub async fn record_with_print(
+        &self,
+        observation: Observation,
+        print: Option<&[u8]>,
+    ) -> Result<ClientEvent, AgentError> {
         let auth = self.auth()?;
         let mut state = self.state.lock().await;
         state.sync_owner(&auth, &self.api)?;
-        let event = state.record(observation)?;
+        let event = state.record(observation, print)?;
         let immediate = event.fields.blacklist_item.is_some();
         drop(state);
         if immediate {
@@ -626,10 +713,13 @@ impl Agent {
                             serde_json::to_vec(&candidate).map_err(|_| AgentError::Invalid)?,
                         ));
                         if state.rejected.as_ref() != Some(&fingerprint) {
-                            state.record(Observation::new(
-                                "client_tampering_detected",
-                                object(json!({"reason":"blacklist_signature_invalid"}))?,
-                            ))?;
+                            state.record(
+                                Observation::new(
+                                    "client_tampering_detected",
+                                    object(json!({"reason":"blacklist_signature_invalid"}))?,
+                                ),
+                                None,
+                            )?;
                             state.rejected = Some(fingerprint);
                         }
                     }
@@ -637,17 +727,20 @@ impl Agent {
             }
         }
         if !was_authorized {
-            state.record(Observation::new(
-                "monitoring_started",
-                serde_json::Map::new(),
-            ))?;
+            state.record(
+                Observation::new("monitoring_started", serde_json::Map::new()),
+                None,
+            )?;
         }
         if !state.recovered_missing {
             if state.queue.missing_rows(context.connection_id)? {
-                state.record(Observation::new(
-                    "client_tampering_detected",
-                    object(json!({"reason":"queue_records_missing"}))?,
-                ))?;
+                state.record(
+                    Observation::new(
+                        "client_tampering_detected",
+                        object(json!({"reason":"queue_records_missing"}))?,
+                    ),
+                    None,
+                )?;
             }
             state.recovered_missing = true;
         }
@@ -731,15 +824,8 @@ impl Agent {
             return Err(error.into());
         }
         state.failures = state.failures.saturating_add(1);
-        let cap = 1u64
-            .checked_shl(state.failures.min(6) - 1)
-            .unwrap_or(30)
-            .min(30);
-        let jitter = Duration::from_millis(
-            250 + (u128::from_le_bytes(*Uuid::new_v4().as_bytes()) % (u128::from(cap) * 1000 - 249))
-                as u64,
-        );
-        state.next_send = Instant::now().checked_add(error.retry_after.max(jitter));
+        state.next_send =
+            Instant::now().checked_add(error.retry_after.max(backoff(state.failures)));
         let malformed = matches!(error.status, 400 | 422);
         let refused_source = matches!(error.status, 403 | 404 | 409);
         if current {
@@ -764,6 +850,86 @@ impl Agent {
         }
         Err(error.into())
     }
+    /// Envia um print ao Serviço de Evidências (SPEC-013, 7.4). Devolve `true` quando
+    /// um print foi recebido pelo serviço.
+    pub async fn flush_prints(&self) -> Result<bool, AgentError> {
+        let _flight = self.print_lock.lock().await;
+        // O token do Keycloak não entra aqui: o envio usa o token da prova, que segue
+        // valendo mesmo com o login vencido (`PT-PD-14`).
+        let auth = self.auth()?;
+        let (print, proof) = {
+            let mut state = self.state.lock().await;
+            state.sync_owner(&auth, &self.api)?;
+            let Some(context) = state.context.clone() else {
+                return Ok(false);
+            };
+            state.queue.close_unsendable_prints(context.connection_id)?;
+            let window_over = context
+                .deadline
+                .and_then(|deadline| deadline.checked_add_signed(PRINT_GRACE))
+                .zip(state.clock.and_then(|clock| clock.earliest()))
+                .is_some_and(|(limit, now)| now >= limit);
+            // Fim já registrado e nenhum token nesta execução: a API não entrega outro
+            // depois do fim, então nada mais sai (L-01).
+            let orphaned = context.ended && state.proof.is_none();
+            if window_over || orphaned {
+                state.queue.expire_prints(context.connection_id)?;
+                return Ok(false);
+            }
+            if state.next_print.is_some_and(|at| Instant::now() < at) {
+                return Ok(false);
+            }
+            let Some(proof) = state.proof.clone() else {
+                return Ok(false);
+            };
+            if state.refused_proof.as_deref() == Some(fingerprint(&proof).as_str()) {
+                return Ok(false);
+            }
+            let Some(print) = state.queue.next_print(context.connection_id)? else {
+                return Ok(false);
+            };
+            (print, proof)
+        };
+        let result = self
+            .api
+            .upload_print(&proof, print.id, &print.sha256, print.jpeg)
+            .await;
+        let mut state = self.state.lock().await;
+        let error = match result {
+            Ok(_) => {
+                state.queue.settle_print(print.id, PrintState::Received)?;
+                state.print_failures = 0;
+                state.next_print = None;
+                return Ok(true);
+            }
+            Err(error) => error,
+        };
+        if error.status == 401 {
+            // Espera o heartbeat trazer outro token; este não é usado de novo.
+            state.refused_proof = Some(fingerprint(&proof));
+        } else if PRINT_REFUSALS.contains(&error.status) {
+            state.queue.settle_print(print.id, PrintState::Refused)?;
+            eprintln!(
+                "ARGOS: o Serviço de Evidências recusou um print (HTTP {}).",
+                error.status
+            );
+            if state.allowed() {
+                let data = object(json!({
+                    "reason": "evidence_refused",
+                    "evidence_id": print.id,
+                    "status": error.status,
+                }))?;
+                state.record(Observation::new("client_tampering_detected", data), None)?;
+                drop(state);
+                self.wake.notify_one();
+            }
+        } else {
+            state.print_failures = state.print_failures.saturating_add(1);
+            let delay = backoff(state.print_failures).max(error.retry_after);
+            state.next_print = Instant::now().checked_add(delay);
+        }
+        Ok(false)
+    }
     pub async fn run_heartbeats(self: Arc<Self>) {
         loop {
             let started = Instant::now();
@@ -777,10 +943,28 @@ impl Agent {
     }
     pub async fn run_sender(self: Arc<Self>) {
         loop {
-            let _ = self.flush().await;
+            // Os eventos vão primeiro; o print sai na volta em que não houve evento.
+            if self.flush().await.unwrap_or(0) == 0 {
+                let _ = self.flush_prints().await;
+            }
             tokio::select! {_ = self.wake.notified()=>{},_ = tokio::time::sleep(Duration::from_secs(2))=>{}}
         }
     }
+}
+/// Espera crescente com sorteio, até 30 s, depois da falha número `failures`.
+fn backoff(failures: u32) -> Duration {
+    let cap = 1u64
+        .checked_shl(failures.clamp(1, 6) - 1)
+        .unwrap_or(30)
+        .min(30);
+    Duration::from_millis(
+        250 + (u128::from_le_bytes(*Uuid::new_v4().as_bytes()) % (u128::from(cap) * 1000 - 249))
+            as u64,
+    )
+}
+/// Hash do token, para lembrar qual foi recusado sem guardar o token.
+fn fingerprint(token: &Secret) -> String {
+    hex::encode(Sha256::digest(token.expose().as_bytes()))
 }
 fn object(value: Value) -> Result<serde_json::Map<String, Value>, AgentError> {
     value.as_object().cloned().ok_or(AgentError::Invalid)
