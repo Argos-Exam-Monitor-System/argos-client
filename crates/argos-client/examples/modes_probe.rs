@@ -117,6 +117,10 @@ mod probe {
                     line.push_str(&format!(" | {key}={value}"));
                 }
             }
+            // Print da T25: o id é o nome do arquivo salvo em ARGOS_PRINTS_DIR.
+            if let Some(evidence) = event.fields.evidence_id {
+                line.push_str(&format!(" | print={evidence}"));
+            }
             println!("{line} | campos={fields:?}");
         }
         for ((kind, _), count) in others {

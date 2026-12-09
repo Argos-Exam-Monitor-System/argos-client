@@ -236,7 +236,8 @@ do contrato fica ausente e a regra `signers` da blacklist não casa com os event
 (SPEC-007, D-06). Sem nenhuma blacklist válida, valem as regras embutidas de acesso
 remoto, máquina virtual e navegador não suportado, com `blacklist_version = 0`.
 
-A captura de tela ainda não existe (T25): o evento que a pede segue sem evidência. Linha de
+O alerta que pede captura sai com o print da tela inteira (T25, [SPEC-025](docs/specs/025-prints.md)).
+No ensaio abaixo, `ARGOS_PRINTS_DIR` salva os prints que o mock recebe, para conferir. Linha de
 comando e título de janela vão só para a fila e para a API, nunca para log ou saída do cliente.
 
 Cenários do provocador, cada um com a duração em segundos como último argumento (10 por padrão):

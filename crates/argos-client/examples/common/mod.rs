@@ -93,6 +93,12 @@ impl Rehearsal {
     pub async fn start(provoker: &Path, valid_blacklist: bool, summary: Summary) -> Outcome<Self> {
         let mock = Mock::new()?;
         control(&mock).bad_signature = !valid_blacklist;
+        // Teste manual da T25: os prints aceitos ficam nesta pasta como `{evidence_id}.jpg`.
+        if let Some(directory) = std::env::var_os("ARGOS_PRINTS_DIR") {
+            let directory = std::path::PathBuf::from(directory);
+            std::fs::create_dir_all(&directory)?;
+            control(&mock).evidence_dir = Some(directory);
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let app = mock.clone().router();
