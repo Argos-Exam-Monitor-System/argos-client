@@ -1,5 +1,6 @@
 //! Adaptador de ensaio da aplicação. Usa o mesmo Agent da bandeja; entrada por stdin.
 //! Tokens não entram em argumentos, arquivos ou saída. Não distribuir com o MSI.
+//! Os prints dos ensaios (T25) são sintéticos: desenhados aqui, nunca lidos da tela.
 use argos_client::agent::{Agent, AgentError, Api, Secret};
 use argos_common::{EnrollmentRequest, Observation};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -77,12 +78,29 @@ async fn execute(agent: &std::sync::Arc<Agent>, input: Value) -> Result<Value, A
                 json!({"ok":true,"id":event.fields.id,"sequence":event.fields.sequence,"hmac":event.hmac}),
             )
         }
+        "record_print" => {
+            let data = input
+                .get("data")
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or(AgentError::Invalid)?;
+            let seed = input.get("seed").and_then(Value::as_u64).unwrap_or(0);
+            let jpeg = synthetic_print(seed).ok_or(AgentError::Invalid)?;
+            let event = agent
+                .record_with_print(Observation::new(string(&input, "type")?, data), Some(&jpeg))
+                .await?;
+            Ok(
+                json!({"ok":true,"id":event.fields.id,"sequence":event.fields.sequence,
+                "evidence_id":event.fields.evidence_id,"evidence_sha256":event.fields.evidence_sha256,"size":jpeg.len()}),
+            )
+        }
         "flush" => Ok(json!({"ok":true,"sent":agent.flush().await?})),
+        "flush_prints" => Ok(json!({"ok":true,"sent":agent.flush_prints().await?})),
         "view" => {
             let view = agent.view().await?;
             Ok(
                 json!({"ok":true,"status":format!("{:?}",view.status),"connection_id":view.connection_id,"participation_id":view.participation_id,
-            "deadline":view.deadline,"pending":view.pending,"blacklist_version":view.blacklist_version,"login_required":view.login_required,"issue":view.issue}),
+            "deadline":view.deadline,"pending":view.pending,"pending_prints":view.pending_prints,"blacklist_version":view.blacklist_version,"login_required":view.login_required,"issue":view.issue}),
             )
         }
         "start_sender" => {
@@ -91,6 +109,24 @@ async fn execute(agent: &std::sync::Arc<Agent>, input: Value) -> Result<Value, A
         }
         _ => Err(AgentError::Invalid),
     }
+}
+/// Print sintético de 640×360: um degradê que muda com `seed`, para cada print ter
+/// outro hash. Passa pelo mesmo codificador da captura real.
+#[cfg(windows)]
+fn synthetic_print(seed: u64) -> Option<Vec<u8>> {
+    let (width, height) = (640u32, 360u32);
+    let shift = (seed % 251) as u8;
+    let pixels: Vec<u8> = (0..width * height)
+        .flat_map(|i| {
+            let (x, y) = ((i % width) as u8, (i / width) as u8);
+            [x.wrapping_add(shift), y, shift.wrapping_mul(3), 0]
+        })
+        .collect();
+    argos_collectors::encode_print(&pixels, width, height).map(|shot| shot.jpeg)
+}
+#[cfg(not(windows))]
+fn synthetic_print(_seed: u64) -> Option<Vec<u8>> {
+    None
 }
 #[tokio::main]
 async fn main() {
