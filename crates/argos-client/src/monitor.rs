@@ -22,7 +22,7 @@ use argos_collectors::{
 };
 use argos_common::{Observation, VerifiedBlacklist};
 use argos_rules::{
-    Desktop, Finding, FocusedWindow, HiddenWindow, Modes, ProcessDetails, ProcessEntry,
+    Desktop, Finding, FocusedWindow, HiddenWindow, Modes, ProcessDetails, ProcessEntry, Readings,
 };
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -221,9 +221,12 @@ fn sweep(machine: &mut impl Machine, watch: &mut Watch, now_ms: u64) -> Vec<Find
         .collect();
     let desktop = desktop(machine.desktop());
     watch.modes.scan(
-        &processes,
-        details,
-        desktop,
+        Readings {
+            processes,
+            details,
+            desktop,
+            ..Readings::default()
+        },
         watch.blacklist.as_ref(),
         now_ms,
     )

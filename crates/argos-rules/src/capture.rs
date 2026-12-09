@@ -17,6 +17,8 @@ const TERMINAL: &str = "WindowsTerminal.exe";
 /// O que a decisão precisa saber da tela neste instante.
 #[derive(Default)]
 pub(crate) struct Screen {
+    /// Janela em primeiro plano.
+    pub focused_handle: Option<u64>,
     /// Dono da janela em primeiro plano.
     pub focused_pid: Option<u32>,
     pub focused_name: Option<String>,
@@ -63,7 +65,7 @@ pub(crate) fn in_focus(occurrence: &Occurrence, screen: &Screen) -> bool {
 }
 
 /// Instante da última captura de cada ocorrência, pela chave que a identifica:
-/// o item da blacklist, para programas, ou a janela, para janela oculta.
+/// o item da blacklist, para programas e páginas, ou a janela, para janela oculta.
 pub(crate) struct CaptureSchedule<K> {
     last: HashMap<K, u64>,
 }

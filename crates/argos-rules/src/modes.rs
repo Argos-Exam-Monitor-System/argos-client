@@ -1,12 +1,16 @@
-//! Junta os modos Processos e Janelas: recebe o que os coletores leram e devolve
-//! os achados na ordem em que viram evento. Não lê relógio nem sistema.
+//! Junta os modos de coleta: recebe o que os coletores leram e devolve os achados
+//! na ordem em que viram evento. Não lê relógio nem sistema.
 
 use std::collections::{HashMap, HashSet};
 
 use argos_common::VerifiedBlacklist;
 
 use crate::Finding;
+use crate::browser::{BrowserTracker, BrowserWindow, Capture};
 use crate::capture::{CaptureSchedule, Screen, in_focus};
+use crate::devices::{DeviceTracker, Devices};
+use crate::extensions::{Extension, ExtensionTracker};
+use crate::integrity::{Integrity, IntegrityTracker};
 use crate::processes::{ProcessDetails, ProcessEntry, ProcessKey, ProcessTracker};
 use crate::windows::{FocusTracker, FocusedWindow, HiddenTracker, HiddenWindow};
 
@@ -20,14 +24,35 @@ pub struct Desktop {
     pub shell_pid: Option<u32>,
 }
 
+/// Tudo o que uma varredura leu. As leituras da SPEC-009 que não foram feitas nesta
+/// volta ficam `None`, e o modo correspondente continua como estava: o navegador
+/// pode não responder a tempo e as extensões são relidas em intervalo maior.
+#[derive(Default)]
+pub struct Readings {
+    pub processes: Vec<ProcessEntry>,
+    /// Dados dos processos que `Modes::unknown` apontou.
+    pub details: HashMap<ProcessKey, ProcessDetails>,
+    pub desktop: Desktop,
+    /// Janelas do Chrome e do Edge.
+    pub browsers: Option<Vec<BrowserWindow>>,
+    pub integrity: Option<Integrity>,
+    /// Extensões habilitadas no navegador e instaladas no VS Code.
+    pub extensions: Option<Vec<Extension>>,
+    pub devices: Option<Devices>,
+}
+
 /// Estado dos modos durante um período de monitoramento. Ao parar, descarte;
-/// ao recomeçar, crie outro: a primeira varredura volta a ser a de partida.
+/// ao recomeçar, crie outro: a primeira leitura de cada modo volta a ser a de partida.
 #[derive(Default)]
 pub struct Modes {
     processes: ProcessTracker,
     focus: FocusTracker,
     hidden: HiddenTracker,
-    /// Última captura de cada item da blacklist com programa aberto.
+    browser: BrowserTracker,
+    integrity: IntegrityTracker,
+    extensions: ExtensionTracker,
+    devices: DeviceTracker,
+    /// Última captura de cada item da blacklist com programa ou página aberta.
     schedule: CaptureSchedule<String>,
     screen: Screen,
     /// Versão da blacklist da última varredura; `None` antes da primeira.
@@ -44,28 +69,57 @@ impl Modes {
         self.processes.unknown(scan)
     }
 
-    /// Varredura de 1 segundo: processos, janelas ocultas, título em foco e captura.
+    /// Varredura de 1 segundo: processos, janelas, navegador, integridade,
+    /// extensões, dispositivos e, por fim, as capturas que venceram.
     pub fn scan(
         &mut self,
-        scan: &[ProcessEntry],
-        details: HashMap<ProcessKey, ProcessDetails>,
-        desktop: Desktop,
+        readings: Readings,
         blacklist: Option<&VerifiedBlacklist>,
         now_ms: u64,
     ) -> Vec<Finding> {
         let version = blacklist.map_or(0, VerifiedBlacklist::version);
         let baseline = self.version.is_none();
+        let reclassify = !baseline && self.version != Some(version);
+        self.version = Some(version);
+        let desktop = readings.desktop;
         let mut findings = Vec::new();
-        if !baseline && self.version != Some(version) {
+        if reclassify {
             findings.extend(self.processes.reclassify(blacklist));
         }
-        self.version = Some(version);
-        findings.extend(self.processes.update(scan, details, blacklist, baseline));
+        findings.extend(self.processes.update(
+            &readings.processes,
+            readings.details,
+            blacklist,
+            baseline,
+        ));
         findings.extend(self.hidden.update(desktop.hidden, now_ms));
         self.screen.window_pids = desktop.window_pids;
         self.screen.shell_pid = desktop.shell_pid;
         self.look(desktop.focused.as_ref());
         findings.extend(self.focus.observe(desktop.focused, true));
+        let mut capture = Capture {
+            focused: self.screen.focused_handle,
+            schedule: &mut self.schedule,
+            now_ms,
+        };
+        if reclassify {
+            findings.extend(self.browser.reclassify(blacklist, &mut capture));
+        }
+        if let Some(windows) = readings.browsers {
+            findings.extend(self.browser.update(windows, blacklist, &mut capture));
+        }
+        if let Some(integrity) = readings.integrity {
+            findings.extend(self.integrity.update(integrity, now_ms));
+        }
+        if reclassify {
+            findings.extend(self.extensions.reclassify(blacklist));
+        }
+        if let Some(extensions) = readings.extensions {
+            findings.extend(self.extensions.update(extensions, blacklist));
+        }
+        if let Some(devices) = readings.devices {
+            findings.extend(self.devices.update(devices));
+        }
         findings.extend(self.captures(now_ms));
         findings
     }
@@ -79,6 +133,7 @@ impl Modes {
     }
 
     fn look(&mut self, window: Option<&FocusedWindow>) {
+        self.screen.focused_handle = window.map(|window| window.handle);
         self.screen.focused_pid = window.map(|window| window.pid);
         self.screen.focused_name = window.and_then(|window| window.process_name.clone());
     }
@@ -86,17 +141,27 @@ impl Modes {
     /// Um evento de captura por item cuja janela está em foco, respeitando o intervalo.
     fn captures(&mut self, now_ms: u64) -> Vec<Finding> {
         let occurrences = self.processes.occurrences();
-        // O item sem programa aberto sai: a próxima abertura recomeça a contagem.
+        let pages = self.browser.alerts();
+        // O item sem programa nem página aberta sai: a próxima abertura recomeça a contagem.
         self.schedule.retain(|item| {
             occurrences
                 .iter()
                 .any(|occurrence| occurrence.item == *item)
+                || pages.iter().any(|(_, open)| open == item)
         });
         let mut findings = Vec::new();
         for occurrence in &occurrences {
             if in_focus(occurrence, &self.screen)
                 && self.schedule.take(occurrence.item.clone(), now_ms)
                 && let Some(finding) = self.processes.still_active(occurrence.root)
+            {
+                findings.push(finding);
+            }
+        }
+        for (window, item) in pages {
+            if self.screen.focused_handle == Some(window.0)
+                && self.schedule.take(item, now_ms)
+                && let Some(finding) = self.browser.still_active(window)
             {
                 findings.push(finding);
             }
