@@ -144,6 +144,12 @@ fn hostname() -> Result<String, CollectError> {
     Ok(text(&buffer))
 }
 
+/// Usuário do Windows desta sessão, o mesmo enviado no pedido de ingresso. Serve
+/// para a retomada sem rede só valer para quem fez o ingresso (SPEC-015, 7.1).
+pub fn current_windows_user() -> Option<String> {
+    user().ok().filter(|name| !name.is_empty())
+}
+
 fn user() -> Result<String, CollectError> {
     // UNLEN (256) mais o terminador.
     let mut buffer = [0u16; 257];

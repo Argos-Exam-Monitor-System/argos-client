@@ -58,6 +58,8 @@ pub use win::{WindowsMachine, WindowsProcesses};
 pub use win_capture::encode_print;
 #[cfg(windows)]
 pub use win_focus::FocusWatcher;
+#[cfg(windows)]
+pub use win_snapshot::current_windows_user;
 
 #[cfg(test)]
 mod tests {

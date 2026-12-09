@@ -59,6 +59,12 @@ pub struct Control {
     /// Grava o print e responde 503, como se a resposta se perdesse: o cliente
     /// reenvia e recebe 200.
     pub print_lost_response: bool,
+    /// Saídas aceitas (`PT-PD-05`): quantos eventos já tinham sido aceitos em cada uma.
+    pub leaves: Vec<usize>,
+    /// Resposta forçada para a saída (401, 503…), sem encerrar nada.
+    pub leave_status: Option<u16>,
+    /// Quanto o horário do servidor no heartbeat fica à frente do relógio do computador.
+    pub server_time_offset: chrono::Duration,
 }
 /// Print recebido pelo mock. Só id, hash e tamanho; a imagem não é guardada.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +114,9 @@ impl Mock {
                 print_requests: 0,
                 print_status: None,
                 print_lost_response: false,
+                leaves: Vec::new(),
+                leave_status: None,
+                server_time_offset: chrono::Duration::zero(),
             })),
         })
     }
@@ -117,6 +126,7 @@ impl Mock {
             .route("/api/v1/enrollments", post(enroll))
             .route("/api/v1/connections/{id}/heartbeat", post(heartbeat))
             .route("/api/v1/connections/{id}/events", post(events))
+            .route("/api/v1/participations/{id}/leave", post(leave))
             .route("/.well-known/jwks.json", get(jwks))
             .route("/evidence/{id}", post(evidence))
             .with_state(self)
@@ -209,7 +219,8 @@ async fn heartbeat(
     let mut response = HeartbeatResponse {
         session_status: control.session_status,
         participation_status: control.participation_status,
-        server_time: SystemTime::now().into(),
+        server_time: chrono::DateTime::<chrono::Utc>::from(SystemTime::now())
+            + control.server_time_offset,
         deadline: control.deadline,
         blacklist_version: control.version,
         blacklist: None,
@@ -306,6 +317,33 @@ async fn events(State(mock): State<Mock>, headers: HeaderMap, Json(body): Json<V
             (StatusCode::ACCEPTED,Json(json!({"accepted":count,"received_at":chrono::DateTime::<chrono::Utc>::from(SystemTime::now())}))).into_response()
         }
     }
+}
+/// Saída voluntária (`PT-PD-05`), como na API: `200` com a participação encerrada,
+/// `409` se ela não está aprovada ou já terminou. A conexão termina agora, e eventos
+/// ocorridos depois passam a ser recusados.
+async fn leave(State(mock): State<Mock>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    if !authenticated(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(mut control) = mock.control.lock() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if let Some(status) = control.leave_status {
+        return StatusCode::from_u16(status)
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+            .into_response();
+    }
+    if Uuid::parse_str(&id).ok() != Some(Uuid::from_u128(100)) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if control.participation_status != ParticipationStatus::Approved {
+        return StatusCode::CONFLICT.into_response();
+    }
+    control.participation_status = ParticipationStatus::Ended;
+    control.connection_ended_at = Some(SystemTime::now().into());
+    let accepted = control.accepted.len();
+    control.leaves.push(accepted);
+    Json(json!({"id": id, "status": "ended"})).into_response()
 }
 /// Mesmo contrato do Serviço de Evidências (argos-evidence, README): token da prova,
 /// `image/jpeg`, `X-Argos-Sha256`, até 2.000.000 bytes, idempotente pelo id.
