@@ -2,8 +2,11 @@
 //! para conferir se o cliente gera o evento esperado.
 //! Uso: `argos-provoker <cenário>`. Os cenários entram junto com cada modo (T11, T18, T31).
 //!
-//! Cada cenário só cria processos e janelas próprios, em pasta temporária, e apaga
-//! o que criou ao terminar. Nenhum encerra ou bloqueia outro programa.
+//! Os cenários de programa, de janela e de navegador só criam processos e janelas
+//! próprios, em pasta temporária, e apagam o que criaram ao terminar. Três mexem fora
+//! disso, pelo tempo pedido, e desfazem o que fizeram: `depurador` anexa-se ao processo
+//! indicado e solta sem encerrá-lo, `fuso` troca o fuso do Windows e devolve o
+//! anterior, e `bloqueio` bloqueia a sessão.
 
 use std::{
     env, fs,
@@ -12,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(windows)]
+mod environment;
 #[cfg(windows)]
 mod window;
 
@@ -37,6 +42,19 @@ const SCENARIOS: &[(&str, &str)] = &[
         "titulo [segundos]",
         "Abre uma janela em foco e alterna dois títulos",
     ),
+    (
+        "navegador <chrome|edge> <endereço> [atras] [anonima] [acessivel] [segundos]",
+        "Abre o navegador com perfil temporário no endereço dado; com atras, o endereço aparece em uma janela que está atrás de outra; acessivel liga a acessibilidade da página, para o controle do ensaio",
+    ),
+    (
+        "depurador <pid> [segundos]",
+        "Anexa-se como depurador ao processo indicado e solta, sem encerrá-lo",
+    ),
+    (
+        "fuso [segundos]",
+        "Troca o fuso do Windows e devolve o anterior ao terminar",
+    ),
+    ("bloqueio", "Bloqueia a sessão do Windows, como Win + L"),
 ];
 
 const DEFAULT_SECONDS: u64 = 10;
@@ -51,6 +69,12 @@ const SYNTHETIC_FRAGMENT: &str = "@synthetic/cli";
 /// Nome do arquivo no cenário `renomeado`; o nome original segue no recurso de versão.
 #[cfg(windows)]
 const RENAMED: &str = "argos-renomeado.exe";
+/// Maior endereço aceito no cenário `navegador`.
+#[cfg(any(windows, test))]
+const ADDRESS_LIMIT: usize = 2048;
+/// Com `atras`, de quantos em quantos segundos a página de espera se recarrega.
+#[cfg(any(windows, test))]
+const RELOAD_SECONDS: u64 = 1;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -66,6 +90,10 @@ fn main() -> ExitCode {
         Some("cli-ia") => cli(&rest),
         Some("janela-oculta") => hidden_window(&rest),
         Some("titulo") => title(&rest),
+        Some("navegador") => browser(&rest),
+        Some("depurador") => debugger(&rest),
+        Some("fuso") => time_zone(&rest),
+        Some("bloqueio") => lock(&rest),
         Some(name) => {
             eprintln!("Cenário desconhecido: {name}");
             print_usage();
@@ -115,6 +143,62 @@ fn failure(action: &str) -> impl Fn(std::io::Error) -> String {
     move |error| format!("{action}: {error}")
 }
 
+/// Programa que vem com o Windows, pelo caminho completo.
+#[cfg(windows)]
+fn system32(name: &str) -> PathBuf {
+    let root = env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    PathBuf::from(root).join("System32").join(name)
+}
+
+/// Endereço de página web, pronto para a linha de comando do navegador. Sem
+/// protocolo, entra `https://`.
+#[cfg(any(windows, test))]
+fn web_address(address: &str) -> Option<String> {
+    let plain = !address.is_empty()
+        && address.len() <= ADDRESS_LIMIT
+        // `-` e `/` no começo seriam lidos pelo navegador como opção, e não como endereço.
+        && !address.starts_with(['-', '/'])
+        && !address.chars().any(|character| {
+            character.is_whitespace()
+                || character.is_control()
+                || matches!(character, '"' | '\'' | '<' | '>' | '`')
+        });
+    if !plain {
+        return None;
+    }
+    let lower = address.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(address.to_owned());
+    }
+    // O que vier depois de `:` no nome do servidor só pode ser a porta: fica de fora
+    // o que tem outro protocolo, como `file:` e `javascript:`.
+    let server = address.split(['/', '?', '#']).next().unwrap_or_default();
+    let port = match server.split_once(':') {
+        None => true,
+        Some((name, port)) => {
+            !name.is_empty() && !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())
+        }
+    };
+    (!server.is_empty() && port).then(|| format!("https://{address}"))
+}
+
+/// Página que o cenário `navegador ... atras` abre primeiro. Sem destino, recarrega a si
+/// mesma; com destino, vai para ele. O provocador troca uma pela outra quando a segunda
+/// janela já está por cima.
+#[cfg(any(windows, test))]
+fn holding_page(target: Option<&str>) -> String {
+    let refresh = match target {
+        None => RELOAD_SECONDS.to_string(),
+        // `web_address` já recusou aspas e sinais de marcação.
+        Some(address) => format!("0;url={}", address.replace('&', "&amp;")),
+    };
+    format!(
+        "<!doctype html>\n<meta charset=\"utf-8\">\n<title>ARGOS provocador</title>\n\
+         <meta http-equiv=\"refresh\" content=\"{refresh}\">\n\
+         <p>ARGOS provocador: esta janela espera a outra ficar por cima.</p>\n"
+    )
+}
+
 /// Pasta temporária só deste processo, apagada ao sair de escopo.
 struct Workspace(PathBuf);
 
@@ -128,8 +212,9 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        // O Windows pode segurar o executável por um instante depois que o processo sai.
-        for _ in 0..20 {
+        // O Windows pode segurar o executável por um instante depois que o processo sai;
+        // o navegador, o perfil por alguns segundos.
+        for _ in 0..80 {
             if fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
                 return;
             }
@@ -190,8 +275,7 @@ fn program(args: &[&str]) -> Result<(), String> {
 #[cfg(windows)]
 fn renamed(args: &[&str]) -> Result<(), String> {
     let seconds = number(args, 0, DEFAULT_SECONDS, MAX_SECONDS)?;
-    let root = env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let source = PathBuf::from(root).join("System32").join("PING.EXE");
+    let source = system32("PING.EXE");
     let workspace = Workspace::new()?;
     let copy = workspace.0.join(RENAMED);
     fs::copy(source, &copy).map_err(failure("copiar o executável do Windows"))?;
@@ -242,8 +326,48 @@ fn title(args: &[&str]) -> Result<(), String> {
     window::titles(number(args, 0, DEFAULT_SECONDS, MAX_SECONDS)?)
 }
 
+#[cfg(windows)]
+fn browser(args: &[&str]) -> Result<(), String> {
+    environment::browser(args)
+}
+
+#[cfg(windows)]
+fn debugger(args: &[&str]) -> Result<(), String> {
+    environment::debugger(args)
+}
+
+#[cfg(windows)]
+fn time_zone(args: &[&str]) -> Result<(), String> {
+    environment::time_zone(args)
+}
+
+#[cfg(windows)]
+fn lock(_: &[&str]) -> Result<(), String> {
+    environment::lock()
+}
+
 #[cfg(not(windows))]
 fn renamed(_: &[&str]) -> Result<(), String> {
+    Err("este cenário só roda no Windows".into())
+}
+
+#[cfg(not(windows))]
+fn browser(_: &[&str]) -> Result<(), String> {
+    Err("este cenário só roda no Windows".into())
+}
+
+#[cfg(not(windows))]
+fn debugger(_: &[&str]) -> Result<(), String> {
+    Err("este cenário só roda no Windows".into())
+}
+
+#[cfg(not(windows))]
+fn time_zone(_: &[&str]) -> Result<(), String> {
+    Err("este cenário só roda no Windows".into())
+}
+
+#[cfg(not(windows))]
+fn lock(_: &[&str]) -> Result<(), String> {
     Err("este cenário só roda no Windows".into())
 }
 
@@ -304,6 +428,49 @@ mod tests {
         assert_eq!(sleep(&["0"]), Ok(()));
         // Argumentos a mais, como o trecho da regra, são ignorados.
         assert_eq!(sleep(&["0", "0", SYNTHETIC_FRAGMENT]), Ok(()));
+    }
+
+    #[test]
+    fn address_goes_to_the_browser_only_as_a_web_page() {
+        for (given, expected) in [
+            ("exemplo.invalid", "https://exemplo.invalid"),
+            (
+                "child.synthetic.invalid/chat?q=1&r=2",
+                "https://child.synthetic.invalid/chat?q=1&r=2",
+            ),
+            ("exemplo.invalid:8080/a", "https://exemplo.invalid:8080/a"),
+            ("http://exemplo.invalid/a", "http://exemplo.invalid/a"),
+            ("HTTPS://exemplo.invalid", "HTTPS://exemplo.invalid"),
+        ] {
+            assert_eq!(web_address(given).as_deref(), Some(expected), "{given}");
+        }
+        for refused in [
+            "",
+            "--incognito",
+            "-x",
+            "/opcao",
+            "exemplo.invalid/a b",
+            "exemplo.invalid/\"a",
+            "exemplo.invalid/<a>",
+            "javascript:alert(1)",
+            "file:///C:/synthetic.txt",
+            "data:text/html,synthetic",
+            "usuario:senha@exemplo.invalid",
+            ":8080",
+            "exemplo.invalid:",
+        ] {
+            assert_eq!(web_address(refused), None, "{refused}");
+        }
+        assert_eq!(web_address(&"a".repeat(ADDRESS_LIMIT + 1)), None);
+    }
+
+    #[test]
+    fn holding_page_waits_and_then_goes_to_the_address() {
+        assert!(holding_page(None).contains(&format!("content=\"{RELOAD_SECONDS}\"")));
+        assert!(
+            holding_page(Some("https://exemplo.invalid/a?b=1&c=2"))
+                .contains("content=\"0;url=https://exemplo.invalid/a?b=1&amp;c=2\"")
+        );
     }
 
     #[test]
