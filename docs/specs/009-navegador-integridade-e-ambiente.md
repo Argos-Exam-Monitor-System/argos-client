@@ -363,12 +363,12 @@ Uma branch, com commits separados por modo. Commits e PR só a pedido, sem assin
 
 ### Reflexos em outros repositórios
 
-A D-03 só fica completa quando os três lados mudam. Preparo os PRs quando você pedir.
+A D-03 só fica completa quando os três lados mudam. Os dois PRs abaixo foram abertos em 09/12/2026 e aguardam revisão.
 
 | Repositório | Mudança |
 | --- | --- |
-| argos-backend | `Blacklist.matchesUrl`: `urls` por trecho contido, ignorando termo vazio, com os testes. Enquanto isso não entra, o alerta por termo que não está no começo do endereço chega marcado como divergência de classificação |
-| argos-infra (`docs/project`) | Contrato de eventos: `browser_url_changed` passa a dizer "trecho contido"; campos de `data` dos eventos desta spec. Registro das decisões D-01 a D-06 e da P-09 |
+| argos-backend | `Blacklist.matchesUrl`: `urls` por trecho contido, ignorando termo vazio, com os testes. Enquanto isso não entra, o alerta por termo que não está no começo do endereço chega marcado como divergência de classificação. [PR #57](https://github.com/Argos-Exam-Monitor-System/argos-backend/pull/57) |
+| argos-infra (`docs/project`) | Contrato de eventos: `browser_url_changed` passa a dizer "trecho contido"; campos de `data` dos eventos desta spec. Registro das decisões D-01 a D-06 e da P-09. [PR #70](https://github.com/Argos-Exam-Monitor-System/argos-infra/pull/70) |
 
 ### Limitações conhecidas
 
@@ -389,19 +389,20 @@ A D-03 só fica completa quando os três lados mudam. Preparo os PRs quando voc�
 
 ## 12. Registro de implementação e validação
 
-Implementado na branch `feat/modos-navegador-e-dispositivos`, a partir de `develop` em 5da8cff. Nada foi enviado ao GitHub.
+Implementado na branch `feat/modos-navegador-e-dispositivos`, a partir de `develop` em 5da8cff, e enviado em 09/12/2026 no [PR #27](https://github.com/Argos-Exam-Monitor-System/argos-client/pull/27).
 
 | Verificação | Observado | Estado |
 | --- | --- | --- |
 | Leitura das issues #9 e #11, de `docs/project` (infra 3d5364d), do catálogo V3 e do contrato de eventos do backend (052572a) | Escopo, casos e regras identificados; divergências registradas em D-02, D-06 e P-09 | PASS: inspeção documental |
 | `cargo fmt --all -- --check` | Sem diferenças | PASS |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Sem avisos | PASS |
-| `cargo test --workspace --locked` | 243 testes, nenhum falhou. Eram 179. Novos: 36 em `argos-rules/tests/environment.rs`, 17 nos coletores, 6 em `argos-client/tests/monitor.rs` e 6 no provocador; saiu 1 do inventário, trocado por outro sobre a leitura nova | PASS |
+| `cargo test --workspace --locked` | 244 testes, nenhum falhou. Eram 179. Novos: 37 em `argos-rules/tests/environment.rs`, 17 nos coletores, 6 em `argos-client/tests/monitor.rs` e 6 no provocador; saiu 1 do inventário, trocado por outro sobre a leitura nova | PASS |
+| Cada commit do PR conferido em cópia de trabalho separada, com `cargo fmt --all -- --check` e `cargo test --workspace --locked` | 215, 231, 237, 243, 243, 243 e 244 testes, sem falha. A primeira conferência reprovou três testes do monitor no terceiro commit, que dependiam de itens do `argos-mock` deixados para um commit posterior; os commits foram reagrupados antes do envio | PASS |
 | `cargo tree -p argos-rules --locked` | Nenhuma crate do Windows | PASS (CA-17) |
 | Ensaio `environment_probe` na máquina real | Todos os casos abaixo, sem nenhum por verificar; o relatório não fica no repositório | PASS |
 | Ensaio `modes_probe` da T11, depois de a parte comum dos dois ensaios ir para `examples/common` | 10 casos PASS; a troca de título (CT-045) saiu como FAIL e o console clássico como NÃO VERIFICADO, os dois por perda de foco. Detalhe logo depois da tabela de revisão | A REPETIR com a máquina parada |
 | Testes manuais da seção 9 (relógio, fuso, bloqueio, extensão, monitor e pendrive) | Dependem de quem está na máquina ou do aparelho | A EXECUTAR, por você |
-| CI no GitHub | Sem push até agora | A EXECUTAR |
+| CI no GitHub (`Windows`, PR #27) | Formatação, análise estática e testes no `windows-latest`, no commit 38eac6a | PASS |
 
 ### Ensaio de 08/12/2026
 
@@ -495,14 +496,15 @@ Além de L-01 a L-14:
 - **L-19.** Os tempos são de binários de depuração, com a máquina em uso. O custo de CPU e memória com o cliente de release é da T32.
 - **L-20.** A captura ainda não existe (T25): o evento que a pede segue sem evidência.
 - **L-21.** Enquanto o backend compara `urls` pelo começo do endereço, o alerta por termo no meio do endereço chega à API como divergência de classificação (seção 11, reflexos).
+- **L-22.** Corrige a L-01: o termo escrito com `https://` bate, porque o cliente completa o protocolo antes de comparar. É assim que o item Hugging Face Chat do catálogo (`https://huggingface.co/chat`) é reconhecido. Não batem o termo com `http://`, em página que o navegador mostra sem protocolo, e o termo com `www.` no Chrome, que o esconde; no Edge, que mostra o `www.`, esse termo bate. Coberto por teste em `argos-rules/tests/environment.rs`.
 
 ## 13. Definition of Done
 
 - Critérios CA-01 a CA-18 atendidos, com a evidência na seção 12. *Feito nos testes e no ensaio; faltam os testes manuais de CA-08 a CA-11, CA-13 e CA-14.*
-- `cargo fmt`, `cargo clippy` e `cargo test` do CI verdes. *Verdes na máquina; o CI roda no PR.*
+- `cargo fmt`, `cargo clippy` e `cargo test` do CI verdes. *Verdes na máquina e no CI do PR #27.*
 - Ensaio na máquina real registrado, com o que não pôde ser verificado dito claramente. *Feito; falta repetir o `modes_probe` da T11 com a máquina parada.*
 - README e índice de specs atualizados. *Feito.*
-- PR revisado e integrado ao `develop`. *Pendente: sem commit nem push até você pedir.*
+- PR revisado e integrado ao `develop`. *Pendente: PR #27 aberto em 09/12/2026, à espera da revisão.*
 
 ## 14. Referências
 
