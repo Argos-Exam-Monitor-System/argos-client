@@ -107,6 +107,12 @@ struct StatusPage<'a> {
 }
 
 #[derive(Template)]
+#[template(path = "leave.html")]
+struct LeavePage<'a> {
+    f: Frame<'a>,
+}
+
+#[derive(Template)]
 #[template(path = "message.html")]
 struct MessagePage<'a> {
     f: Frame<'a>,
@@ -168,6 +174,13 @@ pub fn status_runtime(
         message,
         terminal,
         reenter,
+    })
+}
+
+/// Confirmação do "Sair da sessão" (`PT-PD-05`, SPEC-015, P-01).
+pub fn leave(ctx: &PageContext<'_>) -> String {
+    render(&LeavePage {
+        f: Frame::new("Sair da sessão", ctx, Phase::InExam),
     })
 }
 
@@ -339,6 +352,17 @@ mod tests {
         assert!(html.contains("Falhou &#60;x&#62;"));
         assert!(html.contains("Texto &#60;y&#62;"));
         assert!(html.contains("Tentar &#60;z&#62;"));
+    }
+
+    #[test]
+    fn leave_page_explains_the_exit_and_offers_both_choices() {
+        let html = leave(&ctx(None));
+
+        assert!(html.contains("Sair da sessão antes do fim?"));
+        assert!(html.contains("o professor vê que você saiu"));
+        assert!(html.contains("o monitoramento continua"));
+        assert!(html.contains(r#"action="/s/tok/sair""#) && html.contains(r#"value="sair""#));
+        assert!(html.contains(r#"href="/s/tok/status""#));
     }
 
     #[test]

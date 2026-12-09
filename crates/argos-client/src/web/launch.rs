@@ -30,6 +30,8 @@ pub enum Target {
     Entry,
     /// O status, para o "Ver status" da bandeja.
     Status,
+    /// A confirmação do "Sair da sessão" (`PT-PD-05`).
+    Leave,
 }
 
 impl Target {
@@ -37,6 +39,7 @@ impl Target {
         match self {
             Self::Entry => "/",
             Self::Status => "/status",
+            Self::Leave => "/sair",
         }
     }
 }

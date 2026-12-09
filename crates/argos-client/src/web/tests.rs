@@ -482,3 +482,53 @@ fn secrets_are_compared_whole() {
     assert!(!same_secret("abc", "abcd"));
     assert!(!same_secret("", "a"));
 }
+
+#[tokio::test]
+async fn leave_page_is_only_for_an_exam_in_progress() {
+    let (app, client) = start().await;
+    app.force_signed_in();
+    let browser = Browser::open(&app, &client).await;
+
+    let page = browser.get("sair").await;
+    assert_eq!(page.status(), StatusCode::SEE_OTHER);
+    let answer = browser.post("sair", "resposta=sair").await;
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn leave_without_confirmation_from_the_api_says_monitoring_goes_on() {
+    let (app, client) = start().await;
+    {
+        let mut inner = app.lock();
+        inner.state.signed_in();
+        inner.state.accept_notice(SystemTime::UNIX_EPOCH).unwrap();
+        inner.state.submit_code("K7M2QX").unwrap();
+        inner.state.approved().unwrap();
+    }
+    let browser = Browser::open(&app, &client).await;
+
+    let page = browser.get("sair").await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(
+        page.text()
+            .await
+            .unwrap()
+            .contains("Sair da sessão antes do fim?")
+    );
+    assert_eq!(
+        browser.post("sair", "resposta=outra").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    // Sem o núcleo do cliente, nada confirma a saída: a prova segue.
+    let answer = browser.post("sair", "resposta=sair").await;
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        answer
+            .text()
+            .await
+            .unwrap()
+            .contains("O monitoramento continua")
+    );
+    assert!(app.snapshot().can_leave());
+    assert!(!app.lock().leaving);
+}

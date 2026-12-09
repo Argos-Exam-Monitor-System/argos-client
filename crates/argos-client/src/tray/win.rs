@@ -94,11 +94,18 @@ pub fn open_in_browser(url: &str) {
 struct Items {
     enter: MenuItem,
     status: MenuItem,
+    leave: MenuItem,
 }
 
-fn apply(tray: &TrayIcon, view: TrayView, theme: TaskbarTheme) -> Result<(), TrayError> {
+fn apply(
+    tray: &TrayIcon,
+    items: &Items,
+    view: TrayView,
+    theme: TaskbarTheme,
+) -> Result<(), TrayError> {
     tray.set_icon(Some(icon(view.colored, theme)?))?;
     tray.set_tooltip(Some(view.tooltip()))?;
+    items.leave.set_enabled(view.can_leave);
     Ok(())
 }
 
@@ -119,14 +126,15 @@ fn pump_messages() -> bool {
 }
 
 /// Mostra o ícone e atende o menu enquanto o cliente roda. Não há "Sair": o aluno
-/// não fecha o ARGOS (PT-PD-06); o "Sair da sessão" da PT-PD-05 entra na T32.
+/// não fecha o ARGOS (PT-PD-06). O "Sair da sessão" (PT-PD-05) abre a confirmação.
 pub fn run(app: &Arc<App>) -> Result<(), TrayError> {
     let items = Items {
         enter: MenuItem::new("Entrar em uma sessão", true, None),
         status: MenuItem::new("Ver status", true, None),
+        leave: MenuItem::new("Sair da sessão", false, None),
     };
     let menu = Menu::new();
-    menu.append_items(&[&items.enter, &items.status])?;
+    menu.append_items(&[&items.enter, &items.status, &items.leave])?;
 
     let mut shown = TrayView::of(&app.snapshot());
     let mut theme = taskbar_theme();
@@ -136,7 +144,7 @@ pub fn run(app: &Arc<App>) -> Result<(), TrayError> {
         .with_icon(icon(shown.colored, theme)?)
         .with_tooltip(shown.tooltip())
         .build()?;
-    apply(&tray, shown, theme)?;
+    apply(&tray, &items, shown, theme)?;
 
     let mut turns: u32 = 0;
     loop {
@@ -153,6 +161,8 @@ pub fn run(app: &Arc<App>) -> Result<(), TrayError> {
                 open_in_browser(&app.launch_url(Target::Entry));
             } else if event.id == *items.status.id() {
                 open_in_browser(&app.launch_url(Target::Status));
+            } else if event.id == *items.leave.id() && TrayView::of(&app.snapshot()).can_leave {
+                open_in_browser(&app.launch_url(Target::Leave));
             }
         }
 
@@ -176,7 +186,7 @@ pub fn run(app: &Arc<App>) -> Result<(), TrayError> {
         };
         let view = TrayView::of(&app.snapshot());
         if view != shown || current_theme != theme {
-            apply(&tray, view, current_theme)?;
+            apply(&tray, &items, view, current_theme)?;
             shown = view;
             theme = current_theme;
         }
