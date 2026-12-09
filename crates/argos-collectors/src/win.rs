@@ -10,7 +10,8 @@ use crate::win_processes::Executables;
 use crate::{
     BrowserKind, BrowserSeen, CollectError, DesktopSeen, DevicesSeen, ExtensionSeen,
     ExtensionWatcher, IntegritySeen, Machine, ProcessCollector, ProcessFacts, ProcessInfo,
-    ProcessSeen, WindowSeen, extensions, win_integrity, win_processes, win_snapshot, win_windows,
+    ProcessSeen, Screenshot, WindowSeen, extensions, win_capture, win_integrity, win_processes,
+    win_snapshot, win_windows,
 };
 
 /// Modos de coleta lidos do Windows (SPEC-007 e SPEC-009). Guarda o que uma
@@ -95,6 +96,10 @@ impl Machine for WindowsMachine {
     }
     fn devices(&mut self) -> DevicesSeen {
         self.devices.read()
+    }
+
+    fn capture(&mut self) -> Option<Screenshot> {
+        win_capture::capture()
     }
 }
 
