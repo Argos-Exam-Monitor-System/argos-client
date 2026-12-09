@@ -202,4 +202,9 @@ pub trait Machine: Send {
     fn extensions(&mut self) -> Option<Vec<ExtensionSeen>>;
     /// Monitores ativos e unidades de armazenamento ligadas por fora.
     fn devices(&mut self) -> DevicesSeen;
+    /// Tela inteira, com todos os monitores, para o print do alerta (T25). `None`
+    /// quando não há tela a capturar.
+    fn screenshot(&mut self) -> Option<crate::Frame> {
+        None
+    }
 }

@@ -732,4 +732,189 @@ mod contract {
         );
         assert_eq!(c.accepted.len(), 2);
     }
+
+    fn alert() -> Observation {
+        Observation::new(
+            "process_started",
+            json!({"name":"synthetic-ai.exe"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+    }
+    /// Não precisa ser um JPEG válido: o cliente não relê o print depois de codificado.
+    fn jpeg(seed: u8) -> Vec<u8> {
+        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        bytes.extend(std::iter::repeat_n(seed, 4096));
+        bytes
+    }
+    fn sha(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(bytes))
+    }
+
+    #[tokio::test]
+    async fn alert_print_goes_with_the_event_and_is_sent_once() {
+        let f = Fixture::new().await;
+        f.authorize().await;
+        let image = jpeg(7);
+        let event = f
+            .agent
+            .record_with_print(alert(), image.clone())
+            .await
+            .unwrap();
+        assert_eq!(event.fields.classification, Some(Classification::Alert));
+        let id = event.fields.evidence_id.unwrap();
+        assert_eq!(
+            event.fields.evidence_sha256.as_deref(),
+            Some(sha(&image).as_str())
+        );
+        assert_eq!(f.agent.print_counts().await.unwrap().pending, 1);
+        assert!(f.agent.upload_print().await.unwrap());
+        assert!(!f.agent.upload_print().await.unwrap());
+        let counts = f.agent.print_counts().await.unwrap();
+        assert_eq!((counts.pending, counts.sent), (0, 1));
+        f.agent.flush().await.unwrap();
+        let c = f.mock.control.lock().unwrap();
+        assert_eq!(c.evidences, vec![(id, sha(&image), image.len())]);
+        assert!(
+            c.accepted
+                .iter()
+                .any(|accepted| accepted.fields.evidence_id == Some(id))
+        );
+    }
+
+    #[tokio::test]
+    async fn print_of_an_event_that_is_not_an_alert_is_dropped() {
+        let f = Fixture::new().await;
+        f.authorize().await;
+        let event = f
+            .agent
+            .record_with_print(observation(), jpeg(1))
+            .await
+            .unwrap();
+        assert_ne!(event.fields.classification, Some(Classification::Alert));
+        assert_eq!(event.fields.evidence_id, None);
+        assert_eq!(event.fields.evidence_sha256, None);
+        assert_eq!(f.agent.print_counts().await.unwrap().pending, 0);
+        assert!(!f.agent.upload_print().await.unwrap());
+        assert!(f.mock.control.lock().unwrap().evidences.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unavailable_service_keeps_the_print_and_waits_before_retrying() {
+        let f = Fixture::new().await;
+        f.authorize().await;
+        f.agent.record_with_print(alert(), jpeg(2)).await.unwrap();
+        f.mock.control.lock().unwrap().evidence_status = Some(503);
+        assert!(f.agent.upload_print().await.is_err());
+        // Antes do fim da espera, nem tenta.
+        f.mock.control.lock().unwrap().evidence_status = None;
+        assert!(!f.agent.upload_print().await.unwrap());
+        assert_eq!(f.agent.print_counts().await.unwrap().pending, 1);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(f.agent.upload_print().await.unwrap());
+        assert_eq!(f.mock.control.lock().unwrap().evidences.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn retry_after_from_the_service_is_respected() {
+        let f = Fixture::new().await;
+        f.authorize().await;
+        f.agent.record_with_print(alert(), jpeg(3)).await.unwrap();
+        {
+            let mut c = f.mock.control.lock().unwrap();
+            c.evidence_status = Some(429);
+            c.evidence_retry_after = Some(60);
+        }
+        assert!(f.agent.upload_print().await.is_err());
+        f.mock.control.lock().unwrap().evidence_status = None;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(!f.agent.upload_print().await.unwrap());
+        assert_eq!(f.agent.print_counts().await.unwrap().pending, 1);
+    }
+
+    #[tokio::test]
+    async fn definitive_refusal_drops_the_print_and_raises_an_alert() {
+        let f = Fixture::new().await;
+        f.authorize().await;
+        let event = f.agent.record_with_print(alert(), jpeg(4)).await.unwrap();
+        f.mock.control.lock().unwrap().evidence_status = Some(413);
+        assert!(f.agent.upload_print().await.unwrap());
+        let counts = f.agent.print_counts().await.unwrap();
+        assert_eq!((counts.pending, counts.rejected), (0, 1));
+        f.agent.flush().await.unwrap();
+        let c = f.mock.control.lock().unwrap();
+        let alert = c
+            .accepted
+            .iter()
+            .find(|accepted| {
+                accepted.fields.event_type.as_deref() == Some("client_tampering_detected")
+            })
+            .unwrap();
+        let data = alert.fields.data.as_ref().unwrap();
+        assert_eq!(data.get("reason"), Some(&json!("evidence_rejected")));
+        assert_eq!(
+            data.get("evidence_id"),
+            Some(&json!(event.fields.evidence_id.unwrap()))
+        );
+        assert_eq!(data.get("status"), Some(&json!(413)));
+    }
+
+    #[tokio::test]
+    async fn prints_expire_ten_minutes_after_the_deadline() {
+        let f = Fixture::new().await;
+        f.authorize().await;
+        f.agent.record_with_print(alert(), jpeg(5)).await.unwrap();
+        f.agent.record_with_print(alert(), jpeg(6)).await.unwrap();
+        f.mock.control.lock().unwrap().evidence_status = Some(503);
+        assert!(f.agent.upload_print().await.is_err());
+        {
+            let mut c = f.mock.control.lock().unwrap();
+            c.evidence_status = None;
+            c.session_status = SessionStatus::Finished;
+            c.deadline = chrono::Utc::now() - chrono::Duration::minutes(11);
+        }
+        f.agent.heartbeat().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(f.agent.upload_print().await.unwrap());
+        let counts = f.agent.print_counts().await.unwrap();
+        assert_eq!((counts.pending, counts.expired), (0, 2));
+        assert!(f.mock.control.lock().unwrap().evidences.is_empty());
+    }
+
+    #[tokio::test]
+    async fn after_the_session_ends_pending_prints_still_go_within_the_grace_period() {
+        let f = Fixture::new().await;
+        f.authorize().await;
+        f.agent.record_with_print(alert(), jpeg(8)).await.unwrap();
+        f.mock.control.lock().unwrap().session_status = SessionStatus::Finished;
+        f.agent.heartbeat().await.unwrap();
+        assert_eq!(
+            f.agent.view().await.unwrap().status,
+            RuntimeStatus::Finished
+        );
+        assert!(f.agent.upload_print().await.unwrap());
+        assert_eq!(f.agent.print_counts().await.unwrap().sent, 1);
+    }
+
+    #[tokio::test]
+    async fn prints_survive_a_restart_of_the_client() {
+        let mut f = Fixture::new().await;
+        f.authorize().await;
+        f.agent.record_with_print(alert(), jpeg(9)).await.unwrap();
+        f.agent = Agent::open(Api::new(&f.url).unwrap(), &f.directory.join("unused")).unwrap();
+        f.agent = Agent::open(Api::new(&f.url).unwrap(), &f.directory).unwrap();
+        f.agent
+            .set_token(
+                "synthetic-owner",
+                Secret::new("synthetic-access-token".into()),
+                SystemTime::now() + Duration::from_secs(3600),
+            )
+            .unwrap();
+        assert_eq!(f.agent.print_counts().await.unwrap().pending, 1);
+        f.agent.heartbeat().await.unwrap();
+        assert!(f.agent.upload_print().await.unwrap());
+        assert_eq!(f.mock.control.lock().unwrap().evidences.len(), 1);
+    }
 }

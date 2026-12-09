@@ -187,6 +187,7 @@ não confundir esse inventário com os modos contínuos da T11/T18/T31.
 ```powershell
 cargo test --workspace --locked
 cargo run -p argos-mock -- --approved --429   # fixtures públicas; alternativas: --503, --ambiguous
+cargo run -p argos-mock -- --approved --prints $env:TEMP\argos-prints   # salva os prints recebidos; --evidence-413 e --evidence-503 forçam recusa e indisponibilidade
 python tests/t24/run_real_api.py
 python -m unittest discover -s tests/t24 -p 'test_*.py' -v
 ```

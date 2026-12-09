@@ -59,25 +59,30 @@ pub struct Api {
     client: reqwest::Client,
     base: Url,
     jwks: Url,
+    evidence: Url,
 }
 impl Api {
     pub fn new(base: &str) -> Result<Self, ApiError> {
+        Self::with_evidence(base, None)
+    }
+    /// `evidence`: base do Serviço de Evidências. Sem ela, `/evidence/` na mesma
+    /// origem da API, que é como o proxy publica o serviço (T25).
+    pub fn with_evidence(base: &str, evidence: Option<&str>) -> Result<Self, ApiError> {
         let mut url = Url::parse(base).map_err(|_| ApiError::network())?;
-        let local = match url.host() {
-            Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(Host::Ipv6(ip)) => ip.is_loopback(),
-            None => false,
-        };
-        if !(url.scheme() == "https" || url.scheme() == "http" && local)
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !url.path().trim_end_matches('/').ends_with("/api/v1")
-        {
+        if !acceptable(&url) || !url.path().trim_end_matches('/').ends_with("/api/v1") {
             return Err(ApiError::network());
         }
+        let evidence = match evidence {
+            Some(raw) => {
+                let mut evidence = Url::parse(raw).map_err(|_| ApiError::network())?;
+                if !acceptable(&evidence) {
+                    return Err(ApiError::network());
+                }
+                evidence.set_path(&format!("{}/", evidence.path().trim_end_matches('/')));
+                evidence
+            }
+            None => url.join("/evidence/").map_err(|_| ApiError::network())?,
+        };
         url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
         let jwks = url
             .join("/.well-known/jwks.json")
@@ -92,6 +97,7 @@ impl Api {
             client,
             base: url,
             jwks,
+            evidence,
         })
     }
     pub fn origin(&self) -> &str {
@@ -208,6 +214,61 @@ impl Api {
         }
         Ok(())
     }
+    /// Envia um print ao Serviço de Evidências (SPEC-007). 201 grava; 200 é reenvio
+    /// do mesmo conteúdo. O corpo da resposta não é lido.
+    pub async fn send_print(
+        &self,
+        proof: &Secret,
+        evidence_id: uuid::Uuid,
+        sha256: &str,
+        jpeg: Vec<u8>,
+    ) -> Result<(), ApiError> {
+        let url = self
+            .evidence
+            .join(&evidence_id.to_string())
+            .map_err(|_| ApiError::network())?;
+        let response = self
+            .client
+            .post(url)
+            .timeout(Duration::from_secs(30))
+            .bearer_auth(proof.expose())
+            .header(reqwest::header::CONTENT_TYPE, "image/jpeg")
+            .header("X-Argos-Sha256", sha256)
+            .body(jpeg)
+            .send()
+            .await
+            .map_err(|_| ApiError::network())?;
+        let status = response.status().as_u16();
+        if matches!(status, 200 | 201) {
+            return Ok(());
+        }
+        let delay = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(retry_after)
+            .unwrap_or_default();
+        Err(ApiError {
+            status,
+            retry_after: delay,
+            rejected: Vec::new(),
+        })
+    }
+}
+
+/// HTTPS, ou HTTP só em loopback; sem usuário, senha, query ou fragmento.
+fn acceptable(url: &Url) -> bool {
+    let local = match url.host() {
+        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    (url.scheme() == "https" || url.scheme() == "http" && local)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 pub fn retry_after(value: &str) -> Duration {
@@ -226,6 +287,22 @@ pub fn retry_after(value: &str) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_base_defaults_to_the_api_origin() {
+        let api = Api::new("https://argos.example/api/v1").unwrap();
+        assert_eq!(api.evidence.as_str(), "https://argos.example/evidence/");
+        let api = Api::with_evidence(
+            "http://localhost:8080/api/v1",
+            Some("http://127.0.0.1:9000"),
+        )
+        .unwrap();
+        assert_eq!(api.evidence.as_str(), "http://127.0.0.1:9000/");
+        assert!(Api::with_evidence("https://a.example/api/v1", Some("http://b.example")).is_err());
+        assert!(
+            Api::with_evidence("https://a.example/api/v1", Some("https://u:p@b.example")).is_err()
+        );
+    }
 
     #[test]
     fn rejected_indexes_come_only_from_event_field_errors() {

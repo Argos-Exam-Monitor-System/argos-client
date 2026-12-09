@@ -1,4 +1,4 @@
-use super::{Api, ApiError, Context, Queue, QueueError, Secret};
+use super::{Api, ApiError, Context, Print, Queue, QueueError, Secret};
 use argos_common::{Classification, *};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
@@ -110,6 +110,8 @@ struct State {
     next_send: Option<Instant>,
     send_blocked: bool,
     stale: bool,
+    print_failures: u32,
+    next_print: Option<Instant>,
 }
 impl State {
     fn sync_owner(&mut self, auth: &Auth, api: &Api) -> Result<(), AgentError> {
@@ -150,6 +152,15 @@ impl State {
             })
     }
     fn record(&mut self, observation: Observation) -> Result<ClientEvent, AgentError> {
+        self.record_with(observation, None)
+    }
+    /// Com `print`, o evento leva `evidence_id` e SHA-256 dele e os dois são gravados
+    /// juntos. Print de evento que não sai como alerta é descartado aqui (SPEC-007).
+    fn record_with(
+        &mut self,
+        mut observation: Observation,
+        mut print: Option<&Print>,
+    ) -> Result<ClientEvent, AgentError> {
         if !self.allowed() {
             return Err(AgentError::Unauthorized);
         }
@@ -171,13 +182,21 @@ impl State {
         if observation.evidence_id.is_some() && classification != Classification::Alert {
             return Err(AgentError::Invalid);
         }
+        if let Some(evidence) = print {
+            if classification == Classification::Alert {
+                observation.evidence_id = Some(evidence.evidence_id);
+                observation.evidence_sha256 = Some(evidence.sha256.clone());
+            } else {
+                print = None;
+            }
+        }
         let version = self
             .blacklist
             .as_ref()
             .map_or(0, VerifiedBlacklist::version);
         let signer = &self.signer;
         let previous = &self.previous;
-        let outcome = self.queue.append(connection, |sequence| {
+        let build = |sequence| {
             let fields = EventHmacInput {
                 id: Some(Uuid::new_v4()),
                 connection_id: Some(connection),
@@ -197,7 +216,11 @@ impl State {
                 .transpose()
                 .map_err(|_| QueueError::Inconsistent)?;
             Ok(ClientEvent { fields, hmac })
-        });
+        };
+        let outcome = match print {
+            Some(evidence) => self.queue.append_with_print(connection, evidence, build),
+            None => self.queue.append(connection, build),
+        };
         let event = match outcome {
             Ok(event) => event,
             Err(error) => {
@@ -222,6 +245,7 @@ pub struct Agent {
     state: AsyncMutex<State>,
     heartbeat_lock: AsyncMutex<()>,
     flush_lock: AsyncMutex<()>,
+    print_lock: AsyncMutex<()>,
     wake: Notify,
 }
 impl Agent {
@@ -253,9 +277,12 @@ impl Agent {
                 next_send: Some(Instant::now()),
                 send_blocked: false,
                 stale: false,
+                print_failures: 0,
+                next_print: Some(Instant::now()),
             }),
             heartbeat_lock: AsyncMutex::new(()),
             flush_lock: AsyncMutex::new(()),
+            print_lock: AsyncMutex::new(()),
             wake: Notify::new(),
         }))
     }
@@ -415,6 +442,124 @@ impl Agent {
             self.wake.notify_one();
         }
         Ok(event)
+    }
+    /// Grava o alerta com o print da tela (T25). O print fica na fila local até o
+    /// envio ao Serviço de Evidências; o evento segue pela fila de eventos.
+    pub async fn record_with_print(
+        &self,
+        observation: Observation,
+        jpeg: Vec<u8>,
+    ) -> Result<ClientEvent, AgentError> {
+        let print = Print::new(jpeg);
+        let auth = self.auth()?;
+        let mut state = self.state.lock().await;
+        state.sync_owner(&auth, &self.api)?;
+        let event = state.record_with(observation, Some(&print))?;
+        drop(state);
+        self.wake.notify_one();
+        Ok(event)
+    }
+    /// Quantos prints aguardam envio e quantos saíram, por motivo, na conexão atual.
+    pub async fn print_counts(&self) -> Result<super::PrintCounts, AgentError> {
+        let auth = self.auth()?;
+        let mut state = self.state.lock().await;
+        state.sync_owner(&auth, &self.api)?;
+        match state.context.as_ref().map(|ctx| ctx.connection_id) {
+            Some(id) => Ok(state.queue.print_counts(id)?),
+            None => Ok(super::PrintCounts::default()),
+        }
+    }
+    /// Envia o print mais antigo da conexão atual. `Ok(true)` quando um print saiu da
+    /// fila (enviado, recusado ou vencido), para o chamador seguir com o próximo.
+    ///
+    /// O envio usa o token de prova do heartbeat. Fora do período, segue tentando com
+    /// o último token até 10 minutos depois do horário-limite; depois disso, ou quando
+    /// não há mais como obter token, o print sai da fila como `expired`.
+    pub async fn upload_print(&self) -> Result<bool, AgentError> {
+        let _flight = self.print_lock.lock().await;
+        let auth = self.auth()?;
+        let (connection, print, proof, allowed) = {
+            let mut state = self.state.lock().await;
+            state.sync_owner(&auth, &self.api)?;
+            if state.next_print.is_none_or(|at| Instant::now() < at) {
+                return Ok(false);
+            }
+            let current = state
+                .context
+                .as_ref()
+                .filter(|_| !state.stale)
+                .map(|ctx| ctx.connection_id);
+            // Prints de outra conexão ou de uma participação encerrada em execução
+            // anterior: não há token para eles.
+            if state.queue.expire_prints(|id| Some(id) != current)? > 0 {
+                return Ok(true);
+            }
+            let Some(connection) = current else {
+                return Ok(false);
+            };
+            let Some(print) = state.queue.next_print(connection)? else {
+                return Ok(false);
+            };
+            let allowed = state.allowed();
+            let past_limit = state
+                .context
+                .as_ref()
+                .and_then(|ctx| ctx.deadline)
+                .zip(state.clock.and_then(|clock| clock.earliest()))
+                .is_some_and(|(deadline, now)| now > deadline + chrono::Duration::minutes(10));
+            let proof = state.proof.clone();
+            match proof {
+                Some(proof) if allowed || !past_limit => (connection, print, proof, allowed),
+                Some(_) => {
+                    state.queue.expire_prints(|id| id == connection)?;
+                    return Ok(true);
+                }
+                None => return Ok(false),
+            }
+        };
+        let evidence_id = print.evidence_id;
+        let result = self
+            .api
+            .send_print(&proof, evidence_id, &print.sha256, print.jpeg)
+            .await;
+        let mut state = self.state.lock().await;
+        let error = match result {
+            Ok(()) => {
+                state.queue.settle_print(evidence_id, "sent", None)?;
+                state.print_failures = 0;
+                state.next_print = Some(Instant::now());
+                return Ok(true);
+            }
+            Err(error) => error,
+        };
+        if matches!(error.status, 400 | 409 | 413 | 415 | 422) {
+            // Recusa definitiva: o print sai da fila e o professor vê o motivo.
+            state
+                .queue
+                .settle_print(evidence_id, "rejected", Some(error.status))?;
+            let _ = state.record(Observation::new(
+                "client_tampering_detected",
+                object(json!({
+                    "reason": "evidence_rejected",
+                    "evidence_id": evidence_id,
+                    "status": error.status,
+                }))?,
+            ));
+            state.print_failures = 0;
+            state.next_print = Some(Instant::now());
+            drop(state);
+            self.wake.notify_one();
+            return Ok(true);
+        }
+        if matches!(error.status, 401 | 403) && !allowed {
+            // Token vencido fora do período: não haverá outro.
+            state.queue.expire_prints(|id| id == connection)?;
+            return Ok(true);
+        }
+        state.print_failures = state.print_failures.saturating_add(1);
+        state.next_print =
+            Instant::now().checked_add(error.retry_after.max(backoff(state.print_failures)));
+        Err(error.into())
     }
     /// Atualiza as chaves públicas fora da trava de estado: a rede não segura a interface.
     async fn refresh_keys(&self, kid: &str) {
@@ -731,15 +876,8 @@ impl Agent {
             return Err(error.into());
         }
         state.failures = state.failures.saturating_add(1);
-        let cap = 1u64
-            .checked_shl(state.failures.min(6) - 1)
-            .unwrap_or(30)
-            .min(30);
-        let jitter = Duration::from_millis(
-            250 + (u128::from_le_bytes(*Uuid::new_v4().as_bytes()) % (u128::from(cap) * 1000 - 249))
-                as u64,
-        );
-        state.next_send = Instant::now().checked_add(error.retry_after.max(jitter));
+        state.next_send =
+            Instant::now().checked_add(error.retry_after.max(backoff(state.failures)));
         let malformed = matches!(error.status, 400 | 422);
         let refused_source = matches!(error.status, 403 | 404 | 409);
         if current {
@@ -777,10 +915,25 @@ impl Agent {
     }
     pub async fn run_sender(self: Arc<Self>) {
         loop {
-            let _ = self.flush().await;
+            // Eventos primeiro; prints só quando a fila de eventos não tem o que enviar.
+            let sent = self.flush().await.unwrap_or(0);
+            if sent == 0 && matches!(self.upload_print().await, Ok(true)) {
+                continue;
+            }
             tokio::select! {_ = self.wake.notified()=>{},_ = tokio::time::sleep(Duration::from_secs(2))=>{}}
         }
     }
+}
+/// Espera exponencial com jitter, de 250 ms até 30 s, pela quantidade de falhas seguidas.
+fn backoff(failures: u32) -> Duration {
+    let cap = 1u64
+        .checked_shl(failures.clamp(1, 6) - 1)
+        .unwrap_or(30)
+        .min(30);
+    Duration::from_millis(
+        250 + (u128::from_le_bytes(*Uuid::new_v4().as_bytes()) % (u128::from(cap) * 1000 - 249))
+            as u64,
+    )
 }
 fn object(value: Value) -> Result<serde_json::Map<String, Value>, AgentError> {
     value.as_object().cloned().ok_or(AgentError::Invalid)

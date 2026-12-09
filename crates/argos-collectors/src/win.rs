@@ -96,6 +96,9 @@ impl Machine for WindowsMachine {
     fn devices(&mut self) -> DevicesSeen {
         self.devices.read()
     }
+    fn screenshot(&mut self) -> Option<crate::Frame> {
+        crate::win_capture::capture()
+    }
 }
 
 /// Lista os processos pelo `sysinfo`, para o inventário inicial (T24) e para a

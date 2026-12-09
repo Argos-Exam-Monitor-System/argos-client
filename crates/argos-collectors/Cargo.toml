@@ -14,6 +14,8 @@ serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
 url.workspace = true
+# Print do alerta (T25): JPEG gerado sem depender do Windows, para testar fora dele.
+image.workspace = true
 
 # Só entram quando compila no Windows (NFR-12)
 [target.'cfg(windows)'.dependencies]
@@ -42,6 +44,7 @@ windows = { workspace = true, features = [
     "Win32_System_Variant",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
     "Wdk_System_SystemInformation",

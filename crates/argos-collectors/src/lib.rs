@@ -3,10 +3,14 @@
 
 mod extensions;
 mod inventory;
+mod screenshot;
 pub use extensions::ExtensionWatcher;
 #[cfg(windows)]
 pub use inventory::WindowsSnapshot;
 pub use inventory::{ComputerSnapshot, InitialSnapshotProvider};
+pub use screenshot::{
+    Frame, MAX_BYTES as SCREENSHOT_MAX_BYTES, MAX_WIDTH as SCREENSHOT_MAX_WIDTH, encode_jpeg,
+};
 
 /// Um programa rodando na máquina, do jeito que o coletor viu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +41,8 @@ pub use machine::{
 mod win;
 #[cfg(windows)]
 mod win_browser;
+#[cfg(windows)]
+mod win_capture;
 #[cfg(windows)]
 mod win_devices;
 #[cfg(windows)]

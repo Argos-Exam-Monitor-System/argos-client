@@ -5,7 +5,7 @@ mod store;
 
 pub use api::{Api, ApiError};
 pub use engine::{Agent, AgentError, AgentView, Monitoring, RuntimeStatus};
-pub use store::{Context, Queue, QueueError};
+pub use store::{Context, Print, PrintCounts, Queue, QueueError};
 
 /// Não serializável e sem Debug do conteúdo.
 #[derive(Clone)]

@@ -203,10 +203,20 @@ fn run(
                 .focus_changed(machine.focused().map(focused), now_ms)
         };
         for finding in findings {
-            // A captura pedida em `finding.capture` entra com a T25 (SPEC-007, D-01);
-            // até lá o evento segue sem evidência.
+            // Captura pedida pela regra (SPEC-007, D-01): a tela inteira, no momento da
+            // detecção. Sem print (falha da captura ou da codificação), o alerta segue
+            // sem evidência: o evento vale mais que a imagem.
+            let capture = finding.capture;
             let observation = Observation::new(finding.event_type, finding.data);
-            if runtime.block_on(agent.record(observation)).is_err() {
+            let print = capture
+                .then(|| machine.screenshot())
+                .flatten()
+                .and_then(|frame| argos_collectors::encode_jpeg(&frame).ok());
+            let recorded = match print {
+                Some(jpeg) => runtime.block_on(agent.record_with_print(observation, jpeg)),
+                None => runtime.block_on(agent.record(observation)),
+            };
+            if recorded.is_err() {
                 // Autorização encerrada ou fila indisponível: para e recomeça do
                 // zero quando o monitoramento voltar.
                 watch = None;

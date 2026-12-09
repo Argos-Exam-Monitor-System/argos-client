@@ -47,6 +47,15 @@ pub struct Control {
     /// Fim da conexão: eventos ocorridos depois são recusados com 422 e os índices,
     /// como na API (RNF-24), e nada do lote é aceito.
     pub connection_ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Prints recebidos pelo Serviço de Evidências simulado: id, SHA-256 e tamanho.
+    pub evidences: Vec<(Uuid, String, usize)>,
+    /// Resposta forçada para o envio de print (413, 429, 503…), sem gravar nada.
+    pub evidence_status: Option<u16>,
+    /// `Retry-After`, em segundos, junto da resposta forçada.
+    pub evidence_retry_after: Option<u64>,
+    /// Pasta onde o mock salva cada print aceito como `{evidence_id}.jpg`, para
+    /// conferir a imagem no teste manual.
+    pub evidence_dir: Option<std::path::PathBuf>,
 }
 #[derive(Clone)]
 pub struct Mock {
@@ -82,6 +91,10 @@ impl Mock {
                 connection: Uuid::from_u128(200),
                 event_status: None,
                 connection_ended_at: None,
+                evidences: Vec::new(),
+                evidence_status: None,
+                evidence_retry_after: None,
+                evidence_dir: None,
             })),
         })
     }
@@ -92,6 +105,7 @@ impl Mock {
             .route("/api/v1/connections/{id}/heartbeat", post(heartbeat))
             .route("/api/v1/connections/{id}/events", post(events))
             .route("/.well-known/jwks.json", get(jwks))
+            .route("/evidence/{id}", post(evidence))
             .with_state(self)
     }
     pub fn public_keys(&self) -> Result<Jwks, String> {
@@ -211,6 +225,67 @@ async fn heartbeat(
         }
     }
     Json(response).into_response()
+}
+/// Contrato do Serviço de Evidências (SPEC-007): token de prova, JPEG e SHA-256.
+async fn evidence(
+    State(mock): State<Mock>,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let proof = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        == Some("Bearer public-synthetic-proof-fixture");
+    if !proof {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(mut control) = mock.control.lock() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if let Some(status) = control.evidence_status {
+        let mut response = StatusCode::from_u16(status)
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+            .into_response();
+        if let Some(seconds) = control.evidence_retry_after
+            && let Ok(value) = seconds.to_string().parse()
+        {
+            response.headers_mut().insert("retry-after", value);
+        }
+        return response;
+    }
+    if headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        != Some("image/jpeg")
+    {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let sha: String = Sha256::digest(&body)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if headers
+        .get("x-argos-sha256")
+        .and_then(|value| value.to_str().ok())
+        != Some(sha.as_str())
+    {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    if let Some((_, known, _)) = control.evidences.iter().find(|(seen, _, _)| *seen == id) {
+        return if *known == sha {
+            StatusCode::OK.into_response()
+        } else {
+            StatusCode::CONFLICT.into_response()
+        };
+    }
+    if let Some(directory) = &control.evidence_dir
+        && std::fs::write(directory.join(format!("{id}.jpg")), &body).is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    control.evidences.push((id, sha, body.len()));
+    StatusCode::CREATED.into_response()
 }
 async fn events(State(mock): State<Mock>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     if !authenticated(&headers) {

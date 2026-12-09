@@ -11,8 +11,20 @@ async fn main() -> std::io::Result<()> {
             .control
             .lock()
             .map_err(|_| std::io::Error::other("estado indisponível"))?;
-        for argument in std::env::args().skip(1) {
+        let mut arguments = std::env::args().skip(1);
+        while let Some(argument) = arguments.next() {
             match argument.as_str() {
+                "--prints" => {
+                    let directory = std::path::PathBuf::from(
+                        arguments
+                            .next()
+                            .ok_or_else(|| std::io::Error::other("--prints pede uma pasta"))?,
+                    );
+                    std::fs::create_dir_all(&directory)?;
+                    control.evidence_dir = Some(directory);
+                }
+                "--evidence-413" => control.evidence_status = Some(413),
+                "--evidence-503" => control.evidence_status = Some(503),
                 "--approved" => {
                     control.session_status = argos_common::SessionStatus::InProgress;
                     control.participation_status = argos_common::ParticipationStatus::Approved;
