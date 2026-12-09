@@ -331,6 +331,20 @@ aparece como contagem. `environment_probe` é ferramenta de teste e não entra n
 [SPEC-009](docs/specs/009-navegador-integridade-e-ambiente.md) registra as decisões, os
 resultados do ensaio, os tempos medidos e os limites.
 
+Para acompanhar ao vivo o que o cliente detecta enquanto a máquina é usada:
+
+```powershell
+cargo run -p argos-client --example live_monitor                              # só os alertas, com os itens sintéticos do argos-mock
+cargo run -p argos-client --example live_monitor -- itens.json --registros    # itens da blacklist de um arquivo; mostra também os registros
+```
+
+O `live_monitor` usa o mesmo `Agent`, o mesmo `Monitor` e os coletores reais, com o
+`argos-mock` no lugar da API, e mostra no terminal cada evento até o Ctrl+C. O arquivo de
+itens segue o formato que a API entrega ao cliente. Ao contrário do ensaio, a saída traz
+endereço, título de janela e linha de comando: serve para depurar na máquina de quem roda, não
+para colar em issue ou PR. A fila fica numa pasta temporária, apagada ao sair pelo Ctrl+C.
+Também é ferramenta de teste e não entra no MSI.
+
 ## Antes de abrir um PR
 
 ```powershell
