@@ -18,9 +18,10 @@ url.workspace = true
 # Só entram quando compila no Windows (NFR-12)
 [target.'cfg(windows)'.dependencies]
 sysinfo.workspace = true
-# Inventário inicial e modos Processos e Janelas lidos direto do sistema, sem
-# processo auxiliar.
+# Inventário inicial e modos de coleta lidos direto do sistema, sem processo
+# auxiliar.
 windows = { workspace = true, features = [
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -29,9 +30,16 @@ windows = { workspace = true, features = [
     "Win32_Networking_WinSock",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Ole",
     "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Accessibility",
     "Win32_UI_Shell",

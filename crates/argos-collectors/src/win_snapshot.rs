@@ -170,6 +170,12 @@ fn os() -> Result<String, CollectError> {
     ))
 }
 
+/// Pastas `%LOCALAPPDATA%` e do usuário, perguntadas ao Windows: nenhuma variável
+/// de ambiente muda o que o cliente lê.
+pub(crate) fn user_folders() -> Result<(PathBuf, PathBuf), CollectError> {
+    Ok((folder(&FOLDERID_LocalAppData)?, folder(&FOLDERID_Profile)?))
+}
+
 fn folder(id: &GUID) -> Result<PathBuf, CollectError> {
     // SAFETY: `id` é uma constante válida; o texto devolvido é liberado logo abaixo.
     let path = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.map_err(|_| failure())?;

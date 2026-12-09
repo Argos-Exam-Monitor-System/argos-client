@@ -17,7 +17,8 @@ mod monitor {
     use argos_client::agent::{Agent, Api, Secret};
     use argos_client::monitor::Monitor;
     use argos_collectors::{
-        CollectError, ConcealedWindow, DesktopSeen, Machine, ProcessFacts, ProcessSeen, WindowSeen,
+        BrowserSeen, CollectError, ConcealedWindow, DesktopSeen, DevicesSeen, ExtensionSeen,
+        IntegritySeen, Machine, ProcessFacts, ProcessSeen, WindowSeen,
     };
     use argos_common::*;
     use argos_mock::Mock;
@@ -61,6 +62,18 @@ mod monitor {
             let mut script = self.0.lock().unwrap();
             script.focus_reads += 1;
             script.desktop.focused.clone()
+        }
+        fn browsers(&mut self) -> Option<Vec<BrowserSeen>> {
+            None
+        }
+        fn integrity(&mut self) -> IntegritySeen {
+            IntegritySeen::default()
+        }
+        fn extensions(&mut self) -> Option<Vec<ExtensionSeen>> {
+            None
+        }
+        fn devices(&mut self) -> DevicesSeen {
+            DevicesSeen::default()
         }
     }
 

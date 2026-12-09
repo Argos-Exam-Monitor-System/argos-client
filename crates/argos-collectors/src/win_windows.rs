@@ -6,17 +6,20 @@ use std::collections::HashMap;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetShellWindow,
-    GetWindowDisplayAffinity, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible,
+    EnumWindows, FindWindowExW, GW_OWNER, GetClassNameW, GetForegroundWindow, GetShellWindow,
+    GetWindow, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
+use crate::win_browser::BrowserWindow;
 use crate::win_processes::Process;
-use crate::{ConcealedWindow, DesktopSeen, WindowSeen};
+use crate::{BrowserKind, ConcealedWindow, DesktopSeen, WindowSeen};
 
 /// Moldura que o Windows põe em volta de aplicativo empacotado (Calculadora, Fotos...).
 const APP_FRAME: &str = "ApplicationFrameWindow";
+/// Classe das janelas do Chrome, do Edge e dos programas feitos com o Chromium.
+const BROWSER_FRAME: &str = "Chrome_WidgetWin_1";
 
 fn pid_of(window: HWND) -> Option<u32> {
     let mut pid = 0u32;
@@ -93,6 +96,31 @@ fn top_level() -> Vec<HWND> {
     // SAFETY: a função só é chamada durante o `EnumWindows`, com o vetor ainda vivo.
     let _ = unsafe { EnumWindows(Some(each_window), LPARAM(&raw mut list as isize)) };
     list
+}
+
+/// Janelas principais dos navegadores (SPEC-009, 7.2): de um processo do Chrome ou
+/// do Edge, com a classe das janelas deles, visíveis e sem dona. Menus, dicas e a
+/// lista de sugestões da barra têm dona. A janela minimizada ou atrás de outra conta.
+pub(crate) fn browser_windows(browsers: &HashMap<u32, BrowserKind>) -> Vec<BrowserWindow> {
+    if browsers.is_empty() {
+        return Vec::new();
+    }
+    top_level()
+        .into_iter()
+        .filter_map(|window| {
+            let pid = pid_of(window)?;
+            let browser = *browsers.get(&pid)?;
+            // SAFETY: consultas de estado; janela que já fechou devolve falso e erro.
+            let main = unsafe {
+                IsWindowVisible(window).as_bool() && GetWindow(window, GW_OWNER).is_err()
+            };
+            (main && class_of(window) == BROWSER_FRAME).then_some(BrowserWindow {
+                handle: window.0 as usize as u64,
+                pid,
+                browser,
+            })
+        })
+        .collect()
 }
 
 /// Janela que o Windows não está desenhando (outra área de trabalho, aplicativo suspenso).
@@ -172,6 +200,14 @@ mod tests {
             assert!(seen.window_pids.contains(&window.pid));
         }
         assert!(!seen.window_pids.contains(&0));
+    }
+
+    #[test]
+    fn only_windows_of_a_browser_process_are_browser_windows() {
+        assert!(browser_windows(&HashMap::new()).is_empty());
+        // O processo do teste não tem janela de navegador.
+        let fake = HashMap::from([(std::process::id(), BrowserKind::Chrome)]);
+        assert!(browser_windows(&fake).is_empty());
     }
 
     #[test]
