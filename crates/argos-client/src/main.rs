@@ -51,10 +51,15 @@ fn run_tray() -> Result<(), Box<dyn std::error::Error>> {
     let mut _watchers = None;
     // Diretório provisório explícito. A T32 instala serviço/ACL de produção.
     if let Some(directory) = std::env::var_os("ARGOS_STATE_DIR") {
-        let api = argos_client::agent::Api::new(
+        let mut api = argos_client::agent::Api::new(
             &std::env::var("ARGOS_API_BASE_URL")
                 .unwrap_or_else(|_| "http://localhost:8080/api/v1".into()),
         )?;
+        // Só para desenvolvimento sem proxy; em produção o serviço fica em `/evidence`
+        // na mesma origem da API (SPEC-013, P-06).
+        if let Ok(evidence) = std::env::var("ARGOS_EVIDENCE_BASE_URL") {
+            api = api.with_evidence_base(&evidence)?;
+        }
         let agent = argos_client::agent::Agent::open(api, std::path::Path::new(&directory))?;
         app.connect_agent(
             Arc::clone(&agent),

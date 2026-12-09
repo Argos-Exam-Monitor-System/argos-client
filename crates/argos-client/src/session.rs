@@ -376,6 +376,7 @@ mod tests {
             login_required: false,
             issue: None,
             stale,
+            pending_prints: 0,
         }
     }
 

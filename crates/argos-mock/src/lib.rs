@@ -2,7 +2,8 @@
 use argos_common::*;
 use axum::{
     Json, Router,
-    extract::State,
+    body::Bytes,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -47,7 +48,27 @@ pub struct Control {
     /// Fim da conexão: eventos ocorridos depois são recusados com 422 e os índices,
     /// como na API (RNF-24), e nada do lote é aceito.
     pub connection_ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Token da prova entregue no heartbeat; trocar simula a renovação.
+    pub proof_token: String,
+    /// Prints gravados pela rota do Serviço de Evidências.
+    pub prints: Vec<ReceivedPrint>,
+    /// Pedidos de envio de print recebidos, inclusive os recusados.
+    pub print_requests: usize,
+    /// Resposta forçada para o envio de print (401, 409, 422, 429, 503…), sem gravar.
+    pub print_status: Option<u16>,
+    /// Grava o print e responde 503, como se a resposta se perdesse: o cliente
+    /// reenvia e recebe 200.
+    pub print_lost_response: bool,
 }
+/// Print recebido pelo mock. Só id, hash e tamanho; a imagem não é guardada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivedPrint {
+    pub id: Uuid,
+    pub sha256: String,
+    pub size: usize,
+}
+/// Limite do Serviço de Evidências, em bytes (argos-evidence, SPEC-001, P-01).
+const PRINT_LIMIT: usize = 2_000_000;
 #[derive(Clone)]
 pub struct Mock {
     pub control: Arc<Mutex<Control>>,
@@ -82,6 +103,11 @@ impl Mock {
                 connection: Uuid::from_u128(200),
                 event_status: None,
                 connection_ended_at: None,
+                proof_token: "public-synthetic-proof-fixture".into(),
+                prints: Vec::new(),
+                print_requests: 0,
+                print_status: None,
+                print_lost_response: false,
             })),
         })
     }
@@ -92,6 +118,7 @@ impl Mock {
             .route("/api/v1/connections/{id}/heartbeat", post(heartbeat))
             .route("/api/v1/connections/{id}/events", post(events))
             .route("/.well-known/jwks.json", get(jwks))
+            .route("/evidence/{id}", post(evidence))
             .with_state(self)
     }
     pub fn public_keys(&self) -> Result<Jwks, String> {
@@ -190,7 +217,7 @@ async fn heartbeat(
         hmac_key: None,
     };
     if authorized {
-        response.proof_token = Some("public-synthetic-proof-fixture".into());
+        response.proof_token = Some(control.proof_token.clone());
         if !input.has_credentials {
             let key = STANDARD.encode(Sha256::digest(
                 format!("synthetic-delivery-{}", control.deliveries.len()).as_bytes(),
@@ -279,4 +306,65 @@ async fn events(State(mock): State<Mock>, headers: HeaderMap, Json(body): Json<V
             (StatusCode::ACCEPTED,Json(json!({"accepted":count,"received_at":chrono::DateTime::<chrono::Utc>::from(SystemTime::now())}))).into_response()
         }
     }
+}
+/// Mesmo contrato do Serviço de Evidências (argos-evidence, README): token da prova,
+/// `image/jpeg`, `X-Argos-Sha256`, até 2.000.000 bytes, idempotente pelo id.
+async fn evidence(
+    State(mock): State<Mock>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Ok(mut control) = mock.control.lock() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    control.print_requests += 1;
+    let expected = format!("Bearer {}", control.proof_token);
+    if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Some(status) = control.print_status {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return (status, [("Retry-After", "1")]).into_response();
+    }
+    let declared = headers
+        .get("x-argos-sha256")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| {
+            v.len() == 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .map(str::to_owned);
+    let (Ok(id), Some(declared)) = (Uuid::parse_str(&id), declared) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if headers.get("content-type").and_then(|v| v.to_str().ok()) != Some("image/jpeg") {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    if body.len() > PRINT_LIMIT {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    if !body.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    if hex::encode(Sha256::digest(&body)) != declared {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    if let Some(old) = control.prints.iter().find(|print| print.id == id) {
+        return if old.sha256 == declared {
+            StatusCode::OK.into_response()
+        } else {
+            StatusCode::CONFLICT.into_response()
+        };
+    }
+    control.prints.push(ReceivedPrint {
+        id,
+        sha256: declared,
+        size: body.len(),
+    });
+    if control.print_lost_response {
+        return (StatusCode::SERVICE_UNAVAILABLE, [("Retry-After", "1")]).into_response();
+    }
+    StatusCode::CREATED.into_response()
 }
