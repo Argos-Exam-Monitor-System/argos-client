@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+{% if provisional %}<span class="badge">Texto provisório</span>
+{% endif %}<h1>Antes de entrar na prova, leia o que o ARGOS observa</h1>
+{% if refused %}<div class="alert" role="alert">Você não aceitou o monitoramento, então o pedido de ingresso não será enviado. Se mudar de ideia, leia de novo e aceite.</div>
+{% endif %}<div class="card">
+<div><b>Quando</b>Só entre o início da sessão e o fim ou o horário-limite. Antes e depois disso, nada é coletado.</div>
+<div><b>O que é registrado</b>Programas abertos, título da janela em foco, endereço da aba ativa no Chrome e no Edge, extensões, monitores e pendrives, troca de rede e proxy.</div>
+<div><b>Captura de tela</b>Só quando aparece um item da lista da prova: uma imagem de todos os monitores, no máximo a cada 2 minutos por item.</div>
+<div><b>Quem vê e por quanto tempo</b>O professor da sessão e a coordenação do curso. Os registros ficam guardados por 180 dias e depois são apagados.</div>
+</div>
+<p>O ARGOS não bloqueia nada, não usa câmera nem microfone e não lê seus arquivos. Um alerta é um fato para o professor analisar, não uma conclusão de fraude.</p>
+<form method="post" action="{{ f.base }}aviso" class="actions">
+<button class="btn primary" type="submit" name="resposta" value="aceito">Li e aceito o monitoramento</button>
+<button class="btn secondary" type="submit" name="resposta" value="recuso">Não aceito</button>
+</form>
+<p class="muted">Sem o aceite, o pedido de ingresso não é enviado. O aceite fica registrado com data e hora.</p>
+{% endblock %}
