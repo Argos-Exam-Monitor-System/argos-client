@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value};
 
 use crate::capture::CaptureSchedule;
-use crate::{Finding, cut};
+use crate::{Finding, cut, insert_text};
 
 /// Corte do título enviado (SPEC-007, P-06).
 pub const TITLE_LIMIT: usize = 512;
@@ -38,12 +38,6 @@ pub struct HiddenWindow {
     pub width: i32,
     pub height: i32,
     pub affinity: u32,
-}
-
-fn insert_text(data: &mut Map<String, Value>, field: &str, value: Option<&str>) {
-    if let Some(value) = value.filter(|value| !value.is_empty()) {
-        data.insert(field.to_owned(), value.into());
-    }
 }
 
 /// Lembra a última janela em foco registrada.

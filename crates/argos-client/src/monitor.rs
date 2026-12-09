@@ -1,11 +1,11 @@
-//! Modos Processos e Janelas ligados ao agente (SPEC-007).
+//! Modos de coleta ligados ao agente (SPEC-007 e SPEC-009).
 //!
 //! Uma thread própria lê a máquina a cada varredura e a cada aviso de troca de
 //! foco. As regras dizem o que virou evento e o agente grava na fila. Fora do
 //! monitoramento autorizado a máquina não é lida.
 //!
-//! Linha de comando e título de janela seguem só para a fila: nada daqui vai
-//! para log ou para a saída do cliente.
+//! Linha de comando, título de janela e endereço do navegador seguem só para a
+//! fila: nada daqui vai para log ou para a saída do cliente.
 
 use std::{
     sync::{
@@ -18,11 +18,15 @@ use std::{
 };
 
 use argos_collectors::{
-    ConcealedWindow, DesktopSeen, Machine, ProcessFacts, ProcessSeen, WindowSeen,
+    BrowserKind, BrowserSeen, ConcealedWindow, DesktopSeen, DevicesSeen, DriveBusSeen, DriveSeen,
+    ExtensionHost, ExtensionOrigin, ExtensionSeen, IntegritySeen, Machine, ProcessFacts,
+    ProcessSeen, WindowSeen,
 };
 use argos_common::{Observation, VerifiedBlacklist};
 use argos_rules::{
-    Desktop, Finding, FocusedWindow, HiddenWindow, Modes, ProcessDetails, ProcessEntry,
+    Browser, BrowserWindow, Desktop, Devices, Drive, DriveBus, DriveKind, Extension,
+    ExtensionPlace, ExtensionSource, Finding, FocusedWindow, HiddenWindow, Integrity, Modes,
+    ProcessDetails, ProcessEntry, Readings, TimeZone,
 };
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -31,6 +35,10 @@ use crate::agent::Agent;
 
 /// Intervalo entre varreduras (SPEC-007, P-01).
 pub const SCAN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// As extensões são conferidas a cada tantas varreduras: 5 segundos no intervalo
+/// padrão (SPEC-009, 7.1). Elas mudam pouco e a conferência olha arquivos.
+pub const EXTENSIONS_EVERY: u64 = 5;
 
 enum Signal {
     Focus,
@@ -61,7 +69,7 @@ impl Counters {
     }
 }
 
-/// Mantém os modos Processos e Janelas rodando. Para ao sair de escopo.
+/// Mantém os modos de coleta rodando. Para ao sair de escopo.
 pub struct Monitor {
     signals: SyncSender<Signal>,
     counters: Arc<Counters>,
@@ -124,6 +132,8 @@ struct Watch {
     modes: Modes,
     blacklist: Option<VerifiedBlacklist>,
     version: Option<i32>,
+    /// Varreduras que faltam para conferir as extensões de novo.
+    extensions_in: u64,
 }
 
 fn run(
@@ -170,6 +180,7 @@ fn run(
             modes: Modes::new(),
             blacklist: None,
             version: None,
+            extensions_in: 0,
         });
         if current.version != Some(monitoring.blacklist_version) {
             current.blacklist = runtime.block_on(agent.blacklist());
@@ -205,7 +216,8 @@ fn run(
     }
 }
 
-/// Uma varredura: processos, dados dos processos novos e janelas.
+/// Uma varredura: processos, dados dos processos novos, janelas, navegador,
+/// integridade, extensões e dispositivos.
 fn sweep(machine: &mut impl Machine, watch: &mut Watch, now_ms: u64) -> Vec<Finding> {
     // Lista ilegível nesta volta: tenta na próxima, sem dar processo por encerrado.
     let Ok(seen) = machine.processes() else {
@@ -220,10 +232,35 @@ fn sweep(machine: &mut impl Machine, watch: &mut Watch, now_ms: u64) -> Vec<Find
         .zip(machine.facts(&asked).into_iter().map(details))
         .collect();
     let desktop = desktop(machine.desktop());
+    // Depois dos processos: o coletor reconhece por eles as janelas de navegador.
+    let browsers = machine
+        .browsers()
+        .map(|windows| windows.into_iter().map(browser_window).collect());
+    let integrity = integrity(machine.integrity());
+    let extensions = if watch.extensions_in == 0 {
+        machine
+            .extensions()
+            .map(|extensions| extensions.into_iter().map(extension).collect())
+    } else {
+        None
+    };
+    // Leitura que ainda não ficou pronta é tentada de novo na varredura seguinte.
+    watch.extensions_in = match (&extensions, watch.extensions_in) {
+        (Some(_), _) => EXTENSIONS_EVERY - 1,
+        (None, 0) => 0,
+        (None, left) => left - 1,
+    };
+    let devices = devices(machine.devices());
     watch.modes.scan(
-        &processes,
-        details,
-        desktop,
+        Readings {
+            processes,
+            details,
+            desktop,
+            browsers,
+            integrity: Some(integrity),
+            extensions,
+            devices: Some(devices),
+        },
         watch.blacklist.as_ref(),
         now_ms,
     )
@@ -292,5 +329,83 @@ fn desktop(seen: DesktopSeen) -> Desktop {
         hidden: seen.concealed.into_iter().map(hidden).collect(),
         window_pids: seen.window_pids,
         shell_pid: seen.shell_pid,
+    }
+}
+
+fn browser(kind: BrowserKind) -> Browser {
+    match kind {
+        BrowserKind::Chrome => Browser::Chrome,
+        BrowserKind::Edge => Browser::Edge,
+    }
+}
+
+fn browser_window(window: BrowserSeen) -> BrowserWindow {
+    BrowserWindow {
+        handle: window.handle,
+        pid: window.pid,
+        browser: browser(window.browser),
+        address: window.address,
+        editing: window.editing,
+    }
+}
+
+fn integrity(seen: IntegritySeen) -> Integrity {
+    Integrity {
+        debugger: seen.debugger,
+        locked: seen.locked,
+        wall_ms: seen.wall_ms,
+        time_zone: seen.time_zone.map(|zone| TimeZone {
+            id: zone.id,
+            offset_minutes: zone.offset_minutes,
+        }),
+    }
+}
+
+fn extension(seen: ExtensionSeen) -> Extension {
+    let place = match seen.host {
+        ExtensionHost::Browser {
+            browser: kind,
+            origin,
+        } => ExtensionPlace::Browser {
+            browser: browser(kind),
+            source: match origin {
+                ExtensionOrigin::Store => ExtensionSource::Store,
+                ExtensionOrigin::Developer => ExtensionSource::Developer,
+                ExtensionOrigin::CommandLine => ExtensionSource::CommandLine,
+                ExtensionOrigin::External => ExtensionSource::External,
+            },
+        },
+        ExtensionHost::VsCode => ExtensionPlace::VsCode,
+    };
+    Extension {
+        place,
+        id: seen.id,
+        name: seen.name,
+        version: seen.version,
+    }
+}
+
+fn drive(seen: DriveSeen) -> Drive {
+    Drive {
+        letter: seen.letter,
+        kind: if seen.removable {
+            DriveKind::Removable
+        } else {
+            DriveKind::External
+        },
+        bus: match seen.bus {
+            DriveBusSeen::Usb => DriveBus::Usb,
+            DriveBusSeen::Sd => DriveBus::Sd,
+            DriveBusSeen::Other => DriveBus::Other,
+        },
+    }
+}
+
+fn devices(seen: DevicesSeen) -> Devices {
+    Devices {
+        monitors: seen.monitors,
+        drives: seen
+            .drives
+            .map(|drives| drives.into_iter().map(drive).collect()),
     }
 }

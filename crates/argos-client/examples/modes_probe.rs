@@ -14,6 +14,9 @@ fn main() {
 }
 
 #[cfg(windows)]
+mod common;
+
+#[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::runtime::Runtime::new()?.block_on(probe::run())
 }
@@ -22,25 +25,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod probe {
     use std::{
         collections::BTreeMap,
-        error::Error,
-        path::{Path, PathBuf},
+        path::Path,
         process::Stdio,
-        sync::{Arc, MutexGuard, PoisonError},
-        time::{Duration, Instant, SystemTime},
+        time::{Duration, Instant},
     };
 
-    use argos_client::agent::{Agent, Api, Secret};
-    use argos_client::monitor::{Monitor, SCAN_INTERVAL};
-    use argos_collectors::{FocusWatcher, Machine, WindowsMachine};
+    use argos_collectors::{Machine, WindowsMachine};
     use argos_common::*;
-    use argos_mock::{Control, Mock};
-    use serde_json::{Value, json};
     use tokio::process::Command;
     use uuid::Uuid;
-    use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
-    type Outcome<T> = Result<T, Box<dyn Error>>;
+    use super::common::{
+        Outcome, Rehearsal, check, cpu_time, data, is_alert, kind, provoker_path, text,
+    };
 
     /// Nomes de processo criados pelo ensaio; só eles têm o valor impresso.
     const SYNTHETIC_NAMES: &[&str] = &[
@@ -53,159 +50,6 @@ mod probe {
     ];
     const SYNTHETIC_TITLE: &str = "ARGOS provocador";
     const CALCULATOR: &str = "CalculatorApp.exe";
-
-    fn control(mock: &Mock) -> MutexGuard<'_, Control> {
-        mock.control.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Tempo de processador gasto por este processo (cliente, mock e ensaio juntos).
-    fn cpu_time() -> Duration {
-        let mut times = [FILETIME::default(); 4];
-        let [created, exited, kernel, user] = &mut times;
-        // SAFETY: os quatro destinos vivem durante a chamada.
-        let read = unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) };
-        if read.is_err() {
-            return Duration::ZERO;
-        }
-        let ticks =
-            |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
-        Duration::from_nanos((ticks(times[2]) + ticks(times[3])) * 100)
-    }
-
-    struct Rehearsal {
-        agent: Arc<Agent>,
-        mock: Mock,
-        monitor: Monitor,
-        _focus: Option<FocusWatcher>,
-        provoker: PathBuf,
-        directory: PathBuf,
-        seen: usize,
-        tasks: Vec<tokio::task::JoinHandle<()>>,
-    }
-
-    impl Drop for Rehearsal {
-        fn drop(&mut self) {
-            for task in &self.tasks {
-                task.abort();
-            }
-            let _ = std::fs::remove_dir_all(&self.directory);
-        }
-    }
-
-    impl Rehearsal {
-        /// Sobe o mock e o agente, autoriza o monitoramento e espera a varredura de partida.
-        async fn start(provoker: &Path, valid_blacklist: bool) -> Outcome<Self> {
-            let mock = Mock::new()?;
-            control(&mock).bad_signature = !valid_blacklist;
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-            let address = listener.local_addr()?;
-            let app = mock.clone().router();
-            let server = tokio::spawn(async move {
-                let _ = axum::serve(listener, app).await;
-            });
-            let directory =
-                std::env::temp_dir().join(format!("argos-t11-ensaio-{}", Uuid::new_v4()));
-            let agent = Agent::open(Api::new(&format!("http://{address}/api/v1"))?, &directory)?;
-            agent.set_token(
-                "synthetic-owner",
-                Secret::new("synthetic-access-token".into()),
-                SystemTime::now() + Duration::from_secs(3600),
-            )?;
-            let request: EnrollmentRequest = serde_json::from_value(json!({
-                "code": "K7M2QX", "notice_accepted_at": "2026-12-06T12:00:00Z",
-                "computer_id_hash": "0".repeat(64), "hostname": "SYNTHETIC",
-                "windows_user": "90000004", "os": "Windows synthetic",
-                "initial_state": {"programs": [], "browser_extensions": [], "vscode_extensions": [],
-                    "monitors": [], "network": {"interfaces": []}, "proxy": {"enabled": false}}
-            }))?;
-            agent.enroll(&request).await?;
-            {
-                let mut control = control(&mock);
-                control.session_status = SessionStatus::InProgress;
-                control.participation_status = ParticipationStatus::Approved;
-            }
-            agent.heartbeat().await?;
-            let tasks = vec![
-                server,
-                tokio::spawn(Arc::clone(&agent).run_heartbeats()),
-                tokio::spawn(Arc::clone(&agent).run_sender()),
-            ];
-            let monitor = Monitor::start(
-                Arc::clone(&agent),
-                tokio::runtime::Handle::current(),
-                WindowsMachine::default(),
-                SCAN_INTERVAL,
-            )?;
-            let focus = FocusWatcher::start(monitor.focus_notifier()).ok();
-            println!("  aviso de troca de foco ativo: {}", focus.is_some());
-            let started = Instant::now();
-            while monitor.cost().scans == 0 {
-                if started.elapsed() > Duration::from_secs(120) {
-                    return Err("a varredura de partida não terminou em 120 s".into());
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            println!(
-                "  versão da blacklist: {}; varredura de partida: {:?}",
-                agent.view().await?.blacklist_version,
-                monitor.cost().longest
-            );
-            let mut rehearsal = Self {
-                agent,
-                mock,
-                monitor,
-                _focus: focus,
-                provoker: provoker.to_owned(),
-                directory,
-                seen: 0,
-                tasks,
-            };
-            let baseline = rehearsal.fresh().await?;
-            summarize("partida (programas já abertos)", &baseline);
-            Ok(rehearsal)
-        }
-
-        /// Eventos aceitos pelo mock desde a última leitura.
-        async fn fresh(&mut self) -> Outcome<Vec<ClientEvent>> {
-            // Dá tempo a duas varreduras e ao envio.
-            tokio::time::sleep(SCAN_INTERVAL * 2 + Duration::from_millis(500)).await;
-            let _ = self.agent.flush().await;
-            let control = control(&self.mock);
-            let fresh = control.accepted[self.seen..].to_vec();
-            self.seen = control.accepted.len();
-            Ok(fresh)
-        }
-
-        /// Roda um cenário do provocador até o fim e devolve os eventos que saíram.
-        async fn scenario(&mut self, args: &[&str]) -> Outcome<Vec<ClientEvent>> {
-            let provoker = self.provoker.clone();
-            self.scenario_of(&provoker, &args.join(" "), args).await
-        }
-
-        /// O mesmo, com o executável dado: uma cópia do provocador com outro nome.
-        async fn scenario_of(
-            &mut self,
-            program: &Path,
-            title: &str,
-            args: &[&str],
-        ) -> Outcome<Vec<ClientEvent>> {
-            let status = Command::new(program)
-                .args(args)
-                .stdout(Stdio::null())
-                .status()
-                .await?;
-            if !status.success() {
-                return Err(format!("o provocador falhou no cenário {args:?}").into());
-            }
-            let events = self.fresh().await?;
-            summarize(title, &events);
-            Ok(events)
-        }
-    }
-
-    fn text<'a>(event: &'a ClientEvent, key: &str) -> Option<&'a str> {
-        event.fields.data.as_ref()?.get(key)?.as_str()
-    }
 
     fn synthetic_name(event: &ClientEvent) -> Option<&str> {
         [text(event, "name"), text(event, "process_name")]
@@ -220,14 +64,6 @@ mod probe {
 
     fn synthetic_title(event: &ClientEvent) -> Option<&str> {
         text(event, "window_title").filter(|title| title.starts_with(SYNTHETIC_TITLE))
-    }
-
-    fn is_alert(event: &ClientEvent) -> bool {
-        event.fields.classification == Some(Classification::Alert)
-    }
-
-    fn kind(event: &ClientEvent) -> &str {
-        event.fields.event_type.as_deref().unwrap_or("?")
     }
 
     /// Uma linha por evento do provocador ou alerta; o resto vira contagem.
@@ -291,11 +127,6 @@ mod probe {
         }
     }
 
-    fn check(what: &str, passed: bool) -> bool {
-        println!("  -> {}: {what}", if passed { "PASS" } else { "FAIL" });
-        passed
-    }
-
     /// Alerta de processo com o item e o nome dados.
     fn alert(events: &[ClientEvent], kind_: &str, item: &str, name: &str) -> bool {
         events.iter().any(|event| {
@@ -329,20 +160,10 @@ mod probe {
             .count()
     }
 
-    fn data<'a>(event: &'a ClientEvent, key: &str) -> &'a Value {
-        static NULL: Value = Value::Null;
-        event
-            .fields
-            .data
-            .as_ref()
-            .and_then(|data| data.get(key))
-            .unwrap_or(&NULL)
-    }
-
     /// Fase 1: blacklist sintética válida.
     async fn with_blacklist(provoker: &Path) -> Outcome<bool> {
         println!("\n#### Fase 1: blacklist sintética válida");
-        let mut run = Rehearsal::start(provoker, true).await?;
+        let mut run = Rehearsal::start(provoker, true, summarize).await?;
         let mut passed = true;
 
         let events = run
@@ -475,7 +296,7 @@ mod probe {
     /// Fase 2: a API entrega blacklist com assinatura inválida e não há anterior válida.
     async fn without_blacklist(provoker: &Path) -> Outcome<bool> {
         println!("\n#### Fase 2: nenhuma blacklist válida (regras embutidas, PT-PD-13)");
-        let mut run = Rehearsal::start(provoker, false).await?;
+        let mut run = Rehearsal::start(provoker, false, summarize).await?;
         let mut passed = true;
         for (name, item) in [
             ("AnyDesk.exe", "Acesso remoto"),
@@ -675,14 +496,7 @@ mod probe {
     }
 
     pub async fn run() -> Outcome<()> {
-        let provoker = std::env::args()
-            .nth(1)
-            .map(PathBuf::from)
-            .filter(|path| path.is_file())
-            .ok_or("informe o caminho do argos-provoker.exe")?;
-        // Caminho completo: o console clássico recebe o provocador como texto e não
-        // resolve um caminho relativo como o ensaio resolve.
-        let provoker = std::path::absolute(provoker)?;
+        let provoker = provoker_path()?;
         let first = with_blacklist(&provoker).await?;
         let second = without_blacklist(&provoker).await?;
         println!(

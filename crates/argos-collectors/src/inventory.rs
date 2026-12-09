@@ -1,4 +1,5 @@
-//! Inventário pontual após aceite. Lê somente manifests de extensões, não histórico/cookies.
+//! Inventário pontual após aceite. Das extensões lê só a lista do perfil do navegador e
+//! os manifestos do VS Code, não histórico nem cookies.
 use crate::CollectError;
 use argos_common::{BrowserExtension, EditorExtension, InitialState};
 use serde::{Deserialize, Serialize};
@@ -96,61 +97,6 @@ fn metadata(path: &Path, root: &Path) -> Result<Value, CollectError> {
     }
     serde_json::from_slice(&bytes).map_err(|_| failure())
 }
-fn chrome_extensions(root: &Path, browser: &str) -> Result<Vec<BrowserExtension>, CollectError> {
-    let mut result = BTreeMap::new();
-    for profile in children(root)? {
-        if !fs::metadata(&profile).map_err(|_| failure())?.is_dir() {
-            continue;
-        }
-        for id_dir in children(&profile.join("Extensions"))? {
-            if !fs::metadata(&id_dir).map_err(|_| failure())?.is_dir() {
-                continue;
-            }
-            let id = id_dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or_else(failure)?;
-            if id.len() != 32 || !id.bytes().all(|b| (b'a'..=b'p').contains(&b)) {
-                continue;
-            }
-            let mut versions = Vec::new();
-            for version in children(&id_dir)? {
-                if !fs::metadata(&version).map_err(|_| failure())?.is_dir() {
-                    continue;
-                }
-                let manifest = metadata(&version.join("manifest.json"), root)?;
-                let number = manifest
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .ok_or_else(failure)?;
-                let number = number
-                    .split('.')
-                    .map(str::parse::<u32>)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| failure())?;
-                versions.push((
-                    number,
-                    manifest
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                ));
-            }
-            versions.sort_by(|a, b| a.0.cmp(&b.0));
-            if let Some((_, name)) = versions.pop() {
-                result.insert(
-                    id.to_owned(),
-                    BrowserExtension {
-                        browser: browser.into(),
-                        id: id.into(),
-                        name,
-                    },
-                );
-            }
-        }
-    }
-    Ok(result.into_values().collect())
-}
 fn editor_extensions(root: &Path) -> Result<Vec<EditorExtension>, CollectError> {
     let obsolete_path = root.join(".obsolete");
     let obsolete = if obsolete_path.try_exists().map_err(|_| failure())? {
@@ -211,12 +157,16 @@ impl InitialSnapshotProvider for WindowsSnapshot {
         {
             return Err(failure());
         }
-        let mut browser_extensions =
-            chrome_extensions(&raw.local_appdata.join("Google/Chrome/User Data"), "chrome")?;
-        browser_extensions.extend(chrome_extensions(
-            &raw.local_appdata.join("Microsoft/Edge/User Data"),
-            "edge",
-        )?);
+        // Extensões habilitadas, pela mesma leitura que o monitoramento usa (SPEC-009, P-07).
+        let mut browser_extensions = Vec::new();
+        for (root, browser) in crate::extensions::browser_folders(&raw.local_appdata) {
+            let enabled = crate::extensions::enabled_in(&root, browser).map_err(|_| failure())?;
+            browser_extensions.extend(enabled.into_iter().map(|extension| BrowserExtension {
+                browser: browser.as_str().into(),
+                id: extension.id,
+                name: extension.name,
+            }));
+        }
         let mut vscode_extensions = editor_extensions(&raw.profile.join(".vscode/extensions"))?;
         vscode_extensions.extend(editor_extensions(
             &raw.profile.join(".vscode-insiders/extensions"),
@@ -271,31 +221,5 @@ mod tests {
             proxy.auto_config_url.as_deref(),
             Some("https://proxy.invalid/config.pac")
         );
-    }
-    #[test]
-    fn inventory_does_not_confuse_missing_installation_and_corrupt_manifest() {
-        let root = std::env::temp_dir().join(format!("argos-snapshot-{}", std::process::id()));
-        // Diretório único da fixture; não apagar árvores existentes.
-        let root = root.join(format!(
-            "{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        assert!(chrome_extensions(&root, "chrome").unwrap().is_empty());
-        let extension = root.join("Default/Extensions/aaaabbbbccccddddeeeeffffgggghhhh/1.0");
-        fs::create_dir_all(&extension).unwrap();
-        fs::write(
-            extension.join("manifest.json"),
-            r#"{"name":"Synthetic","version":"1.0"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            chrome_extensions(&root, "chrome").unwrap()[0].id,
-            "aaaabbbbccccddddeeeeffffgggghhhh"
-        );
-        fs::write(extension.join("manifest.json"), "invalid").unwrap();
-        assert!(chrome_extensions(&root, "chrome").is_err());
     }
 }

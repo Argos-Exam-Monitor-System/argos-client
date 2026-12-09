@@ -6,15 +6,23 @@ use argos_common::Classification;
 use argos_common::VerifiedBlacklist;
 use serde_json::{Map, Value};
 
+mod browser;
 mod capture;
+mod devices;
 mod embedded;
+mod extensions;
+mod integrity;
 mod modes;
 mod processes;
 mod windows;
 
-// Os modos Processos e Janelas (SPEC-007) entram por `Modes`; o resto é interno.
+// Os modos (SPEC-007 e SPEC-009) entram por `Modes`; o resto é interno.
+pub use browser::{Browser, BrowserWindow, URL_LIMIT, normalize};
 pub use capture::CAPTURE_INTERVAL_MS;
-pub use modes::{Desktop, Modes};
+pub use devices::{Devices, Drive, DriveBus, DriveKind};
+pub use extensions::{Extension, ExtensionPlace, ExtensionSource};
+pub use integrity::{CLOCK_TOLERANCE_MS, Integrity, TimeZone};
+pub use modes::{Desktop, Modes, Readings};
 pub use processes::{COMMAND_LINE_LIMIT, ProcessDetails, ProcessEntry, ProcessKey};
 pub use windows::{FocusedWindow, HiddenWindow, TITLE_LIMIT};
 
@@ -30,6 +38,13 @@ pub struct Finding {
 /// Corta o texto em `limit` caracteres, sem partir um caractere no meio.
 pub(crate) fn cut(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
+}
+
+/// Põe o campo de texto em `data`. Ausente ou vazio não entra.
+pub(crate) fn insert_text(data: &mut Map<String, Value>, field: &str, value: Option<&str>) {
+    if let Some(value) = value.filter(|value| !value.is_empty()) {
+        data.insert(field.to_owned(), value.into());
+    }
 }
 
 pub const GENERAL_SIGNALS: &[&str] = &[
@@ -69,19 +84,20 @@ pub fn classify_event(
             "browser_extension_detected" | "vscode_extension_detected" => {
                 equal_rule(data, "extension_id", &item.rules, "extension_ids")
             }
+            // `urls` é termo contido no endereço, não começo dele (SPEC-009, D-03).
             "browser_url_changed" => text(data, "url").is_some_and(|candidate| {
-                rule_strings(&item.rules, "urls").any(|prefix| {
-                    !prefix.is_empty() && lower(candidate).starts_with(&lower(prefix))
-                }) || url::Url::parse(candidate)
-                    .ok()
-                    .and_then(|url| url.host_str().map(str::to_owned))
-                    .is_some_and(|host| {
-                        rule_strings(&item.rules, "domains").any(|domain| {
-                            !domain.is_empty()
-                                && (host.eq_ignore_ascii_case(domain)
-                                    || lower(&host).ends_with(&format!(".{}", lower(domain))))
+                rule_strings(&item.rules, "urls")
+                    .any(|term| !term.is_empty() && lower(candidate).contains(&lower(term)))
+                    || url::Url::parse(candidate)
+                        .ok()
+                        .and_then(|url| url.host_str().map(|host| lower(without_final_dot(host))))
+                        .is_some_and(|host| {
+                            rule_strings(&item.rules, "domains").any(|domain| {
+                                let domain = lower(without_final_dot(domain));
+                                !domain.is_empty()
+                                    && (host == domain || host.ends_with(&format!(".{domain}")))
+                            })
                         })
-                    })
             }),
             _ => false,
         };
@@ -124,6 +140,11 @@ fn equal_rule(data: &Map<String, Value>, field: &str, rules: &Value, rule: &str)
     text(data, field).is_some_and(|candidate| {
         rule_strings(rules, rule).any(|value| case_equal(candidate, value))
     })
+}
+/// Domínio sem o ponto final: `chatgpt.com.` é o mesmo site que `chatgpt.com`
+/// (SPEC-009, D-03). Tira um ponto só, como a API.
+fn without_final_dot(host: &str) -> &str {
+    host.strip_suffix('.').unwrap_or(host)
 }
 fn lower(value: &str) -> String {
     value.to_lowercase()

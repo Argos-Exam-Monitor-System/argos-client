@@ -1,7 +1,9 @@
 //! Os "olhos" do cliente. Cada modo de coleta é uma trait; a implementação
 //! que conversa com o Windows fica em `win` e só existe no Windows (NFR-12).
 
+mod extensions;
 mod inventory;
+pub use extensions::ExtensionWatcher;
 #[cfg(windows)]
 pub use inventory::WindowsSnapshot;
 pub use inventory::{ComputerSnapshot, InitialSnapshotProvider};
@@ -25,12 +27,22 @@ pub trait ProcessCollector {
 }
 
 mod machine;
-pub use machine::{ConcealedWindow, DesktopSeen, Machine, ProcessFacts, ProcessSeen, WindowSeen};
+pub use machine::{
+    BrowserKind, BrowserSeen, ConcealedWindow, DesktopSeen, DevicesSeen, DriveBusSeen, DriveSeen,
+    ExtensionHost, ExtensionOrigin, ExtensionSeen, IntegritySeen, Machine, ProcessFacts,
+    ProcessSeen, TimeZoneSeen, WindowSeen,
+};
 
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
+mod win_browser;
+#[cfg(windows)]
+mod win_devices;
+#[cfg(windows)]
 mod win_focus;
+#[cfg(windows)]
+mod win_integrity;
 #[cfg(windows)]
 mod win_processes;
 #[cfg(windows)]

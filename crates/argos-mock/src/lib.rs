@@ -64,11 +64,13 @@ impl Mock {
                 participation_status: ParticipationStatus::Pending,
                 deadline: (SystemTime::now() + Duration::from_secs(3600)).into(),
                 version: 1,
-                // Um item por tipo de regra de processo, para os cenários do provocador (T11).
+                // Um item por tipo de regra, para os cenários do provocador (T11, T18 e T31).
                 items: json!([
                     {"id":"10000000-0000-4000-8000-000000000001","name":"Synthetic AI","category":"program","source":"catalog","rules":{"process_names":["synthetic-ai.exe"],"domains":["synthetic.invalid"]}},
                     {"id":"10000000-0000-4000-8000-000000000002","name":"Synthetic Renamed","category":"program","source":"catalog","rules":{"original_names":["ping.exe"]}},
-                    {"id":"10000000-0000-4000-8000-000000000003","name":"Synthetic CLI","category":"program","source":"catalog","rules":{"command_line_contains":["@synthetic/cli"]}}
+                    {"id":"10000000-0000-4000-8000-000000000003","name":"Synthetic CLI","category":"program","source":"catalog","rules":{"command_line_contains":["@synthetic/cli"]}},
+                    {"id":"10000000-0000-4000-8000-000000000004","name":"Synthetic Term","category":"site","source":"catalog","rules":{"urls":["/synthetic-term"]}},
+                    {"id":"10000000-0000-4000-8000-000000000005","name":"Synthetic Extension","category":"extension","source":"catalog","rules":{"extension_ids":["aaaabbbbccccddddeeeeffffgggghhhh","Synthetic.assistant"]}}
                 ]),
                 bad_signature: false,
                 mode: Mode::Accept,
