@@ -420,6 +420,36 @@ mod environment {
         assert_eq!(classified(&opened[0], Some(&list)), RECORD);
     }
 
+    /// O catálogo escreve o termo com o protocolo, que o navegador não mostra: o
+    /// cliente completa o protocolo antes de comparar. Já o `www.` vai como o
+    /// navegador mostra, e o Chrome o esconde.
+    #[test]
+    fn term_written_with_the_protocol_matches_the_address_shown_without_it() {
+        let list = blacklist(
+            1,
+            json!([
+                item(
+                    "Com protocolo",
+                    json!({"urls": ["https://exemplo.invalid/chat"]})
+                ),
+                item(
+                    "Com www",
+                    json!({"urls": ["https://www.outro.invalid/chat"]})
+                ),
+            ]),
+        );
+        for (window, expected) in [
+            (chrome("exemplo.invalid/chat/1"), alert("Com protocolo")),
+            (edge("exemplo.invalid/chat/1"), alert("Com protocolo")),
+            (edge("www.outro.invalid/chat"), alert("Com www")),
+            (chrome("outro.invalid/chat"), RECORD),
+        ] {
+            let mut machine = browsing(Some(&list));
+            let opened = machine.browsers(vec![window], Some(&list));
+            assert_eq!(classified(&opened[0], Some(&list)), expected);
+        }
+    }
+
     #[test]
     fn without_a_blacklist_the_address_is_only_a_record() {
         let mut machine = browsing(None);
