@@ -90,7 +90,7 @@ async fn execute(agent: &std::sync::Arc<Agent>, input: Value) -> Result<Value, A
                 .record_with_print(Observation::new(string(&input, "type")?, data), Some(&jpeg))
                 .await?;
             Ok(
-                json!({"ok":true,"id":event.fields.id,"sequence":event.fields.sequence,
+                json!({"ok":true,"id":event.fields.id,"sequence":event.fields.sequence,"hmac":event.hmac,
                 "evidence_id":event.fields.evidence_id,"evidence_sha256":event.fields.evidence_sha256,"size":jpeg.len()}),
             )
         }
@@ -103,6 +103,14 @@ async fn execute(agent: &std::sync::Arc<Agent>, input: Value) -> Result<Value, A
             "deadline":view.deadline,"pending":view.pending,"pending_prints":view.pending_prints,"blacklist_version":view.blacklist_version,"login_required":view.login_required,"issue":view.issue}),
             )
         }
+        "leave" => {
+            agent.leave().await?;
+            Ok(json!({"ok":true}))
+        }
+        "resume_offline" => Ok(
+            json!({"ok":true,"resumed":agent.resume_offline(string(&input, "windows_user")?).await?}),
+        ),
+        "purge" => Ok(json!({"ok":true,"removed":agent.purge().await?})),
         "start_sender" => {
             tokio::spawn(std::sync::Arc::clone(agent).run_sender());
             Ok(json!({"ok":true}))
@@ -147,6 +155,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Api::new(string(&config, "api")?)?,
         Path::new(string(&config, "directory")?),
     )?;
+    // Homologação do núcleo instalado, mantendo a fila sintética separada do perfil.
+    if let Some(lock) = config.get("update_lock").and_then(Value::as_str) {
+        agent
+            .configure_update_lock(Path::new(lock), string(&config, "windows_user")?)
+            .await?;
+    }
     tokio::spawn(std::sync::Arc::clone(&agent).run_heartbeats());
     println!("{{\"ok\":true}}");
     io::stdout().flush()?;
@@ -163,7 +177,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     match execute(&agent, input).await {
                         Ok(result) => result,
                         Err(error) => {
-                            json!({"ok":false,"kind":match &error{AgentError::Unauthorized=>"unauthorized",AgentError::Login=>"login",AgentError::Queue(_)=>"queue",AgentError::Api(_)=>"api",AgentError::Invalid=>"invalid"},"http":match error{AgentError::Api(error)=>error.status,_=>0}})
+                            json!({"ok":false,"kind":match &error{AgentError::Unauthorized=>"unauthorized",AgentError::Login=>"login",AgentError::Queue(_)=>"queue",AgentError::Api(_)=>"api",AgentError::Invalid=>"invalid",AgentError::Pending=>"pending",AgentError::Updating=>"updating",AgentError::UpdateProtection=>"update_protection"},"http":match error{AgentError::Api(error)=>error.status,_=>0}})
                         }
                     }
                 }

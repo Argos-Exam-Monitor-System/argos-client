@@ -166,6 +166,8 @@ fn run(
     let clock = Instant::now();
     let mut watch: Option<Watch> = None;
     let mut next = Instant::now();
+    // Prova em andamento: o atualizador não instala enquanto o sinal existir (SPEC-015, P-22).
+    let mut flag = crate::monitoring_flag::MonitoringFlag::new();
     loop {
         let scan = match signals.recv_timeout(next.saturating_duration_since(Instant::now())) {
             // A varredura vencida passa na frente: ela também lê a janela em foco, e
@@ -183,8 +185,10 @@ fn run(
         }
         let Some(monitoring) = runtime.block_on(agent.monitoring()) else {
             watch = None;
+            flag.set(false);
             continue;
         };
+        flag.set(true);
         if watch
             .as_ref()
             .is_some_and(|watch| watch.connection_id != monitoring.connection_id)

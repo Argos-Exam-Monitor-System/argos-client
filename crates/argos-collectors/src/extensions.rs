@@ -21,8 +21,9 @@ use crate::{BrowserKind, ExtensionHost, ExtensionOrigin, ExtensionSeen};
 const PREFERENCES: [&str; 2] = ["Secure Preferences", "Preferences"];
 /// Teto do arquivo de preferências, que cresce com o uso do perfil.
 const PREFERENCES_LIMIT: u64 = 32 << 20;
-/// Teto dos arquivos de uma extensão do VS Code.
-const MANIFEST_LIMIT: u64 = 1 << 20;
+/// Teto compartilhado com o inventário inicial. Manifestos válidos de extensões
+/// como o GitLens ultrapassam 1 MiB; a leitura continua limitada a 8 MiB.
+pub(crate) const MANIFEST_LIMIT: u64 = 8 << 20;
 /// Leituras seguidas sem sucesso de um arquivo nunca lido, antes de seguir sem ele.
 const ATTEMPTS: u8 = 3;
 
@@ -407,6 +408,23 @@ mod tests {
             "protection": {"macs": {}}
         })
         .to_string()
+    }
+
+    #[test]
+    fn editor_watcher_reads_a_manifest_larger_than_one_mib() {
+        let browser = Folder::new("large-manifest-browser");
+        let editor = Folder::new("large-manifest-editor");
+        let manifest = serde_json::json!({
+            "publisher": "synthetic",
+            "name": "large",
+            "version": "1.0.0",
+            "description": "x".repeat((1 << 20) + 64),
+        })
+        .to_string();
+        editor.write("synthetic.large-1.0.0/package.json", &manifest);
+
+        let found = watcher(&browser, &editor).read().unwrap();
+        assert_eq!(ids(&found), ["synthetic.large"]);
     }
 
     fn store(name: &str) -> Value {

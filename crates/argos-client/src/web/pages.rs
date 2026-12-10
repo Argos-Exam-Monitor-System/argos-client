@@ -13,10 +13,6 @@ use askama::Template;
 use crate::login::Identity;
 use crate::session::Phase;
 
-/// Texto do aviso é provisório (`0312-aviso`): o definitivo e a base legal dependem
-/// da questão em aberto 4 dos requisitos (T43).
-pub const NOTICE_IS_PROVISIONAL: bool = true;
-
 /// Segundos entre as atualizações automáticas da página de status.
 pub const STATUS_REFRESH_SECS: u32 = 5;
 
@@ -84,7 +80,6 @@ fn step_of(phase: Phase) -> usize {
 struct NoticePage<'a> {
     f: Frame<'a>,
     refused: bool,
-    provisional: bool,
 }
 
 #[derive(Template)]
@@ -107,6 +102,12 @@ struct StatusPage<'a> {
 }
 
 #[derive(Template)]
+#[template(path = "leave.html")]
+struct LeavePage<'a> {
+    f: Frame<'a>,
+}
+
+#[derive(Template)]
 #[template(path = "message.html")]
 struct MessagePage<'a> {
     f: Frame<'a>,
@@ -123,7 +124,8 @@ fn render(template: &impl Template) -> String {
     })
 }
 
-/// Aviso de monitoramento (RF-17): quando, o que é registrado, captura, quem vê e por quanto tempo.
+/// Aviso de monitoramento (RF-17). Texto definitivo e base legal continuam pendentes
+/// (T43); o selo visual foi removido a pedido do Murilo em 10/12/2026.
 pub fn notice(ctx: &PageContext<'_>, refused: bool) -> String {
     let phase = if refused {
         Phase::NoticeRefused
@@ -133,7 +135,6 @@ pub fn notice(ctx: &PageContext<'_>, refused: bool) -> String {
     render(&NoticePage {
         f: Frame::new("Aviso de monitoramento", ctx, phase),
         refused,
-        provisional: NOTICE_IS_PROVISIONAL,
     })
 }
 
@@ -171,6 +172,13 @@ pub fn status_runtime(
     })
 }
 
+/// Confirmação do "Sair da sessão" (`PT-PD-05`, SPEC-015, P-01).
+pub fn leave(ctx: &PageContext<'_>) -> String {
+    render(&LeavePage {
+        f: Frame::new("Sair da sessão", ctx, Phase::InExam),
+    })
+}
+
 /// Página de mensagem curta (erro de login, link vencido), com um link para seguir quando houver.
 pub fn message(
     ctx: &PageContext<'_>,
@@ -200,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn notice_has_the_required_topics_and_is_marked_provisional() {
+    fn notice_has_the_required_topics_without_the_removed_copy() {
         let html = notice(&ctx(None), false);
 
         for topic in [
@@ -210,12 +218,13 @@ mod tests {
             "Captura de tela",
             "Quem vê e por quanto tempo",
             "180 dias",
-            "Texto provisório",
         ] {
             assert!(html.contains(topic), "falta {topic:?} no aviso");
         }
         assert!(html.contains(r#"action="/s/tok/aviso""#));
         assert!(html.contains(r#"value="aceito""#) && html.contains(r#"value="recuso""#));
+        assert!(!html.contains("Texto provisório"));
+        assert!(!html.contains("Sem o aceite, o pedido de ingresso não é enviado."));
     }
 
     #[test]
@@ -339,6 +348,17 @@ mod tests {
         assert!(html.contains("Falhou &#60;x&#62;"));
         assert!(html.contains("Texto &#60;y&#62;"));
         assert!(html.contains("Tentar &#60;z&#62;"));
+    }
+
+    #[test]
+    fn leave_page_explains_the_exit_and_offers_both_choices() {
+        let html = leave(&ctx(None));
+
+        assert!(html.contains("Sair da sessão antes do fim?"));
+        assert!(html.contains("o professor vê que você saiu"));
+        assert!(html.contains("o monitoramento continua"));
+        assert!(html.contains(r#"action="/s/tok/sair""#) && html.contains(r#"value="sair""#));
+        assert!(html.contains(r#"href="/s/tok/status""#));
     }
 
     #[test]

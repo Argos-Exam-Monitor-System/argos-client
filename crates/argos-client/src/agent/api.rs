@@ -234,6 +234,21 @@ impl Api {
 }
 
 impl Api {
+    /// Saída voluntária da participação (`PT-PD-05`). `Ok` só com `200`; nos demais
+    /// casos, o erro traz o código. O corpo da resposta não é lido.
+    pub async fn leave(&self, token: &Secret, participation: uuid::Uuid) -> Result<(), ApiError> {
+        let response = self
+            .client
+            .post(self.endpoint(&format!("participations/{participation}/leave"))?)
+            .bearer_auth(token.expose())
+            .send()
+            .await
+            .map_err(|_| ApiError::network())?;
+        match response.status().as_u16() {
+            200 => Ok(()),
+            status => Err(ApiError::status(status)),
+        }
+    }
     /// Envia um print ao Serviço de Evidências. `Ok` com o código quando ele foi
     /// recebido (`201`) ou já estava gravado (`200`); nos demais casos, o erro traz o
     /// código e o `Retry-After`. O corpo da resposta não é lido.

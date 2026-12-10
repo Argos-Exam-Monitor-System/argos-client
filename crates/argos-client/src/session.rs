@@ -102,6 +102,11 @@ impl ClientState {
     pub fn runtime_can_reenter(&self) -> bool {
         self.runtime_reenter
     }
+    /// "Sair da sessão" vale só com a participação aprovada e a prova em andamento
+    /// (`PT-PD-05`, SPEC-015, 7.1).
+    pub fn can_leave(&self) -> bool {
+        self.phase == Phase::InExam && !self.runtime_terminal
+    }
     pub fn request_new_session(&mut self) {
         if self.runtime_reenter {
             self.phase = Phase::Notice;
@@ -410,5 +415,36 @@ mod tests {
         state.apply_protocol(&view(RuntimeStatus::Monitoring, false));
         assert_eq!(state.phase(), Phase::InExam);
         assert!(!state.runtime_can_reenter());
+    }
+
+    #[test]
+    fn a_collection_resumed_without_network_shows_the_exam_and_asks_for_login() {
+        use argos_client::agent::RuntimeStatus;
+        let mut state = ClientState::new();
+        let mut resumed = view(RuntimeStatus::Monitoring, false);
+        resumed.login_required = true;
+        // Reinício sem rede, antes de qualquer login nesta execução (SPEC-015, P-04).
+        state.apply_protocol(&resumed);
+        assert_eq!(state.phase(), Phase::InExam);
+        assert!(state.login_expired() && state.in_session() && state.can_leave());
+        // Na volta da rede, o login só limpa o aviso: a prova continua na tela.
+        state.signed_in();
+        assert_eq!(state.phase(), Phase::InExam);
+        assert!(!state.login_expired());
+    }
+
+    #[test]
+    fn leaving_is_offered_only_while_the_exam_is_in_progress() {
+        use argos_client::agent::RuntimeStatus;
+        let mut state = ClientState::new();
+        state.signed_in();
+        assert!(!state.can_leave());
+        state.apply_protocol(&view(RuntimeStatus::Waiting, false));
+        assert!(!state.can_leave());
+        state.apply_protocol(&view(RuntimeStatus::Monitoring, false));
+        assert!(state.can_leave());
+        // Depois da saída confirmada, a participação está encerrada.
+        state.apply_protocol(&view(RuntimeStatus::Finished, false));
+        assert!(!state.can_leave());
     }
 }

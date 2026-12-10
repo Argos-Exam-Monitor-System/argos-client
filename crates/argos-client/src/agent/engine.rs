@@ -1,16 +1,17 @@
 use super::store::{NewPrint, PrintState};
 use super::{Api, ApiError, Context, Queue, QueueError, Secret};
+use argos_common::update::coordination::UpdateLease;
 use argos_common::{Classification, *};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncGuard, Notify};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -25,6 +26,12 @@ pub enum AgentError {
     Unauthorized,
     #[error("evento ou resposta de credenciais inválido")]
     Invalid,
+    #[error("eventos pendentes não foram enviados a tempo")]
+    Pending,
+    #[error("O ARGOS está sendo atualizado. Aguarde alguns instantes e tente novamente.")]
+    Updating,
+    #[error("não foi possível proteger a sessão contra atualizações; reinstale o ARGOS")]
+    UpdateProtection,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeStatus {
@@ -118,18 +125,24 @@ struct State {
     print_failures: u32,
     next_print: Option<Instant>,
     refused_proof: Option<String>,
+    /// Coleta retomada sem rede e sem login nesta execução (SPEC-015, 7.1): o dono
+    /// vem da conexão gravada até o aluno entrar de novo.
+    resumed: bool,
 }
 /// Depois do horário-limite, o token da prova ainda vale por 10 min, só para
 /// prints pendentes (`014-Q-08`, `PT-PD-02`).
 const PRINT_GRACE: chrono::Duration = chrono::Duration::minutes(10);
+/// Quanto o "Sair da sessão" espera os eventos pendentes saírem (SPEC-015, P-02).
+const LEAVE_SEND_LIMIT: Duration = Duration::from_secs(20);
 /// Respostas do Serviço de Evidências que recusam o print em definitivo
 /// (SPEC-013, P-04 e P-10).
 const PRINT_REFUSALS: [u16; 6] = [400, 403, 409, 413, 415, 422];
 impl State {
-    fn sync_owner(&mut self, auth: &Auth, api: &Api) -> Result<(), AgentError> {
-        if self.owner.as_deref() != Some(&auth.owner) {
-            self.context = self.queue.restore(&auth.owner, api.origin())?;
-            self.owner = Some(auth.owner.clone());
+    fn sync_owner(&mut self, owner: &str, api: &Api) -> Result<(), AgentError> {
+        if self.owner.as_deref() != Some(owner) {
+            self.context = self.queue.restore(owner, api.origin())?;
+            self.owner = Some(owner.into());
+            self.resumed = false;
             self.signer = None;
             self.proof = None;
             self.clock = None;
@@ -284,6 +297,11 @@ impl State {
     }
 }
 
+struct UpdateProtection {
+    path: PathBuf,
+    lease: Option<UpdateLease>,
+}
+
 pub struct Agent {
     api: Api,
     auth: Mutex<Option<Auth>>,
@@ -291,6 +309,8 @@ pub struct Agent {
     heartbeat_lock: AsyncMutex<()>,
     flush_lock: AsyncMutex<()>,
     print_lock: AsyncMutex<()>,
+    leave_lock: AsyncMutex<()>,
+    update_protection: Mutex<Option<UpdateProtection>>,
     wake: Notify,
 }
 impl Agent {
@@ -325,12 +345,72 @@ impl Agent {
                 print_failures: 0,
                 next_print: None,
                 refused_proof: None,
+                resumed: false,
             }),
             heartbeat_lock: AsyncMutex::new(()),
             flush_lock: AsyncMutex::new(()),
             print_lock: AsyncMutex::new(()),
+            leave_lock: AsyncMutex::new(()),
+            update_protection: Mutex::new(None),
             wake: Notify::new(),
         }))
+    }
+    /// Antes de expor o agente instalado: protege também a prova gravada no reinício,
+    /// antes do login ou da primeira varredura. Desenvolvimento continua sem instalador.
+    pub async fn configure_update_lock(
+        &self,
+        path: &Path,
+        windows_user: &str,
+    ) -> Result<(), AgentError> {
+        let _control = self.heartbeat_lock.lock().await;
+        let lease = UpdateLease::client(path)
+            .map_err(|_| AgentError::UpdateProtection)?
+            .ok_or(AgentError::Updating)?;
+        let state = self.state.lock().await;
+        let resumable = state
+            .queue
+            .latest_for_windows_user(self.api.origin(), windows_user)?
+            .is_some_and(|ctx| ctx.resumable_at(Utc::now()));
+        let keep = resumable || state.context.as_ref().is_some_and(|ctx| !ctx.ended);
+        let mut protection = self
+            .update_protection
+            .lock()
+            .map_err(|_| AgentError::UpdateProtection)?;
+        // Configuração única: não trocar o arquivo de coordenação de uma prova já aberta.
+        if protection.is_some() {
+            return Err(AgentError::UpdateProtection);
+        }
+        *protection = Some(UpdateProtection {
+            path: path.to_path_buf(),
+            lease: keep.then_some(lease),
+        });
+        Ok(())
+    }
+
+    fn reserve_update(&self) -> Result<(), AgentError> {
+        let mut protection = self
+            .update_protection
+            .lock()
+            .map_err(|_| AgentError::UpdateProtection)?;
+        if let Some(protection) = protection.as_mut()
+            && protection.lease.is_none()
+        {
+            protection.lease = Some(
+                UpdateLease::client(&protection.path)
+                    .map_err(|_| AgentError::UpdateProtection)?
+                    .ok_or(AgentError::Updating)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Só chamado com heartbeat_lock e após fim definitivo, nunca só pelo prazo vencido.
+    fn release_update(&self) {
+        if let Ok(mut protection) = self.update_protection.lock()
+            && let Some(protection) = protection.as_mut()
+        {
+            protection.lease = None;
+        }
     }
     pub fn set_token(
         &self,
@@ -356,6 +436,18 @@ impl Agent {
             .map_err(|_| AgentError::Login)?
             .clone()
             .ok_or(AgentError::Login)
+    }
+    /// Trava o estado no dono em vigor: o do login; sem login, o da coleta retomada
+    /// sem rede (SPEC-015, 7.1).
+    async fn current(&self) -> Result<(Option<Auth>, AsyncGuard<'_, State>), AgentError> {
+        let auth = self.auth().ok();
+        let mut state = self.state.lock().await;
+        match &auth {
+            Some(auth) => state.sync_owner(&auth.owner, &self.api)?,
+            None if state.resumed => {}
+            None => return Err(AgentError::Login),
+        }
+        Ok((auth, state))
     }
     fn online_auth(&self) -> Result<Auth, AgentError> {
         let auth = self.auth()?;
@@ -393,6 +485,9 @@ impl Agent {
             return Err(AgentError::Login);
         }
         let _control = self.heartbeat_lock.lock().await;
+        // Publicar a reserva antes da RPC: abrange pedido pendente e aprovação,
+        // mesmo se a procura da release falhar ou a trava da página expirar.
+        self.reserve_update()?;
         let response = self
             .api
             .enroll(&auth.token, input)
@@ -406,10 +501,13 @@ impl Agent {
             return Err(AgentError::Login);
         }
         let mut state = self.state.lock().await;
-        state.sync_owner(&auth, &self.api)?;
-        let context = state
-            .queue
-            .enroll(&auth.owner, self.api.origin(), &response)?;
+        state.sync_owner(&auth.owner, &self.api)?;
+        let context = state.queue.enroll(
+            &auth.owner,
+            self.api.origin(),
+            &input.windows_user,
+            &response,
+        )?;
         state.context = Some(context);
         state.authorized = false;
         state.status = RuntimeStatus::Waiting;
@@ -427,9 +525,7 @@ impl Agent {
         Ok(response)
     }
     pub async fn view(&self) -> Result<AgentView, AgentError> {
-        let auth = self.auth()?;
-        let mut state = self.state.lock().await;
-        state.sync_owner(&auth, &self.api)?;
+        let (auth, mut state) = self.current().await?;
         if state.authorized && !state.allowed() {
             state.authorized = false;
             state.status = RuntimeStatus::Finished;
@@ -453,7 +549,7 @@ impl Agent {
                 .blacklist
                 .as_ref()
                 .map_or(0, VerifiedBlacklist::version),
-            login_required: auth.expires <= SystemTime::now(),
+            login_required: auth.is_none_or(|auth| auth.expires <= SystemTime::now()),
             issue: state.issue,
             stale: state.stale,
             pending_prints,
@@ -462,9 +558,7 @@ impl Agent {
     /// Conexão e versão da blacklist enquanto o monitoramento está autorizado.
     /// `None` fora dele: nesse caso os modos de coleta não leem a máquina.
     pub async fn monitoring(&self) -> Option<Monitoring> {
-        let auth = self.auth().ok()?;
-        let mut state = self.state.lock().await;
-        state.sync_owner(&auth, &self.api).ok()?;
+        let (_, state) = self.current().await.ok()?;
         if !state.allowed() {
             return None;
         }
@@ -492,9 +586,7 @@ impl Agent {
         observation: Observation,
         print: Option<&[u8]>,
     ) -> Result<ClientEvent, AgentError> {
-        let auth = self.auth()?;
-        let mut state = self.state.lock().await;
-        state.sync_owner(&auth, &self.api)?;
+        let (_, mut state) = self.current().await?;
         let event = state.record(observation, print)?;
         let immediate = event.fields.blacklist_item.is_some();
         drop(state);
@@ -532,14 +624,17 @@ impl Agent {
         let auth = self.online_auth()?;
         let (context, request) = {
             let mut state = self.state.lock().await;
-            state.sync_owner(&auth, &self.api)?;
+            state.sync_owner(&auth.owner, &self.api)?;
             let Some(context) = state.context.clone() else {
                 return Ok(());
             };
             // Fim declarado pela API ou conexão substituída: só um novo ingresso muda isso.
             if context.ended {
+                self.release_update();
                 return Ok(());
             }
+            // Também cobre o contexto restaurado do disco após login com rede.
+            self.reserve_update()?;
             let request = HeartbeatRequest {
                 last_sequence: state.queue.last_sequence(context.connection_id)?,
                 blacklist_version: state
@@ -598,6 +693,7 @@ impl Agent {
                     if let Some(ctx) = state.context.as_ref() {
                         state.queue.save_context(ctx)?;
                     }
+                    self.release_update();
                 }
                 state.issue =
                     Some("Não foi possível atualizar a presença. As pendências foram preservadas.");
@@ -610,12 +706,15 @@ impl Agent {
             sent,
             received,
         });
-        if let Some(ctx) = state.context.as_mut() {
-            ctx.deadline = Some(response.deadline);
-        }
         let authorized = response.session_status == SessionStatus::InProgress
             && response.participation_status == ParticipationStatus::Approved
             && response.deadline > response.server_time;
+        // Gravados com o contexto, para a retomada sem rede depois de um reinício (P-04).
+        if let Some(ctx) = state.context.as_mut() {
+            ctx.deadline = Some(response.deadline);
+            ctx.server_time = Some(response.server_time);
+            ctx.authorized = authorized;
+        }
         if !authorized {
             state.authorized = false;
             state.signer = None;
@@ -640,6 +739,9 @@ impl Agent {
             }
             if let Some(ctx) = state.context.as_ref() {
                 state.queue.save_context(ctx)?;
+            }
+            if over {
+                self.release_update();
             }
             return Ok(());
         }
@@ -697,8 +799,10 @@ impl Agent {
                     state.blacklist.as_ref(),
                 ) {
                     Ok(list) => {
+                        let keys = state.keys.clone();
                         if let Some(ctx) = state.context.as_mut() {
                             ctx.blacklist = Some(candidate);
+                            ctx.keys = Some(keys);
                         }
                         state.blacklist = Some(list);
                         state.rejected = None;
@@ -749,12 +853,184 @@ impl Agent {
         }
         Ok(())
     }
+    /// Há prova deste usuário do Windows que pode voltar depois de um reinício, com ou
+    /// sem rede. Enquanto ela vale, o cliente mantém o sinal de prova em andamento desde
+    /// a abertura, para o atualizador não instalar antes de o aluno entrar de novo
+    /// (SPEC-015, P-22).
+    pub async fn has_resumable(&self, windows_user: &str) -> bool {
+        if windows_user.is_empty() {
+            return false;
+        }
+        let state = self.state.lock().await;
+        state
+            .queue
+            .latest_for_windows_user(self.api.origin(), windows_user)
+            .ok()
+            .flatten()
+            .is_some_and(|ctx| ctx.resumable_at(Utc::now()))
+    }
+    /// Retomada sem rede depois de um reinício (SPEC-015, 7.1, P-04). Sem login nesta
+    /// execução e sem conseguir falar com a API, volta a coletar a conexão gravada do
+    /// usuário do Windows, com o relógio do computador, se ela permitir. Os eventos
+    /// saem sem HMAC, com a sequência contínua; na volta da rede, o aluno entra de novo
+    /// e o heartbeat entrega uma chave nova. Devolve `true` quando retomou.
+    pub async fn resume_offline(&self, windows_user: &str) -> Result<bool, AgentError> {
+        let _control = self.heartbeat_lock.lock().await;
+        if windows_user.is_empty() || self.auth().is_ok() {
+            return Ok(false);
+        }
+        let candidate = {
+            let state = self.state.lock().await;
+            if state.owner.is_some() {
+                return Ok(false);
+            }
+            state
+                .queue
+                .latest_for_windows_user(self.api.origin(), windows_user)?
+        };
+        let Some(context) = candidate.filter(|ctx| ctx.resumable_at(Utc::now())) else {
+            return Ok(false);
+        };
+        self.reserve_update()?;
+        // Só sem rede: com a API ao alcance, o aluno entra de novo e o heartbeat decide.
+        match self.api.jwks().await {
+            Err(error) if error.status == 0 => {}
+            _ => return Ok(false),
+        }
+        let mut state = self.state.lock().await;
+        // Um login chegou durante a consulta: ele conduz.
+        if self.auth().is_ok() || state.owner.is_some() {
+            return Ok(false);
+        }
+        let anchor = Instant::now();
+        let clock = ClockBounds {
+            server: Utc::now(),
+            sent: anchor,
+            received: anchor,
+        };
+        if !context.resumable_at(clock.server) {
+            return Ok(false);
+        }
+        // A blacklist gravada vale de novo se as chaves gravadas com ela ainda a conferem.
+        state.blacklist = context
+            .blacklist
+            .as_ref()
+            .zip(context.keys.as_ref())
+            .and_then(|(saved, keys)| {
+                VerifiedBlacklist::verify(saved, saved.version, keys, None).ok()
+            });
+        state.keys = context.keys.clone().unwrap_or_default();
+        state.owner = Some(context.owner.clone());
+        state.context = Some(context);
+        state.clock = Some(clock);
+        state.signer = None;
+        state.proof = None;
+        state.previous = GENESIS_HMAC.into();
+        state.authorized = true;
+        state.status = RuntimeStatus::Monitoring;
+        state.stale = false;
+        state.resumed = true;
+        state.recovered_missing = false;
+        state.rejected = None;
+        state.send_blocked = false;
+        state.issue = Some(
+            "Sem conexão com o servidor. O monitoramento continua neste computador; entre novamente quando a rede voltar.",
+        );
+        state.record(
+            Observation::new("monitoring_started", serde_json::Map::new()),
+            None,
+        )?;
+        Ok(true)
+    }
+    /// "Sair da sessão" (`PT-PD-05`, SPEC-015, 7.1): envia os eventos pendentes, até não
+    /// sobrar nenhum, e pede a saída à API. Só com a confirmação (`200`, ou `409` de
+    /// participação já encerrada) a coleta para. Sem rede ou com outra falha, nada
+    /// muda e o monitoramento continua. Os prints pendentes seguem saindo depois,
+    /// dentro do prazo do token da prova (P-02).
+    pub async fn leave(&self) -> Result<(), AgentError> {
+        let _flight = self.leave_lock.lock().await;
+        let auth = self.online_auth()?;
+        let (connection, participation) = {
+            let mut state = self.state.lock().await;
+            state.sync_owner(&auth.owner, &self.api)?;
+            let Some(ctx) = state.context.as_ref().filter(|ctx| !ctx.ended) else {
+                return Err(AgentError::Unauthorized);
+            };
+            if state.status != RuntimeStatus::Monitoring {
+                return Err(AgentError::Unauthorized);
+            }
+            let ids = (ctx.connection_id, ctx.participation_id);
+            // Quem pediu para sair não espera a pausa de uma falha anterior.
+            state.next_send = Some(Instant::now());
+            ids
+        };
+        let limit = Instant::now() + LEAVE_SEND_LIMIT;
+        loop {
+            let pending = self.state.lock().await.queue.counts(connection)?.1;
+            if pending == 0 {
+                break;
+            }
+            if Instant::now() >= limit {
+                return Err(AgentError::Pending);
+            }
+            match self.flush().await {
+                Ok(0) => tokio::time::sleep(Duration::from_millis(200)).await,
+                Ok(_) => {}
+                // Parte do lote recusada em definitivo (422 com índices): os demais seguem.
+                Err(AgentError::Api(error))
+                    if error.status == 422 && !error.rejected.is_empty() => {}
+                // Falha passageira da API: tenta de novo até o limite.
+                Err(AgentError::Api(error)) if error.status == 429 || error.status >= 500 => {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // Sem heartbeat no meio: a resposta dele não desfaz a saída.
+        let _control = self.heartbeat_lock.lock().await;
+        match self.api.leave(&auth.token, participation).await {
+            Ok(()) => {}
+            // Participação já encerrada: também é fim.
+            Err(error) if error.status == 409 => {}
+            Err(error) => {
+                if error.status == 401 {
+                    self.invalidate_login(&auth);
+                }
+                return Err(error.into());
+            }
+        }
+        let mut state = self.state.lock().await;
+        let Some(ctx) = state
+            .context
+            .as_mut()
+            .filter(|ctx| ctx.connection_id == connection)
+        else {
+            return Err(AgentError::Login);
+        };
+        ctx.ended = true;
+        ctx.authorized = false;
+        let saved = ctx.clone();
+        state.queue.save_context(&saved)?;
+        state.authorized = false;
+        state.signer = None;
+        state.status = RuntimeStatus::Finished;
+        state.issue = Some("Você saiu da sessão. A participação foi encerrada.");
+        self.release_update();
+        drop(state);
+        self.wake.notify_one();
+        Ok(())
+    }
+    /// Limpeza local das conexões encerradas (RNF-27, SPEC-015, P-03). Devolve quantas
+    /// linhas saíram da fila.
+    pub async fn purge(&self) -> Result<usize, AgentError> {
+        Ok(self.state.lock().await.queue.purge_ended()?)
+    }
     pub async fn flush(&self) -> Result<usize, AgentError> {
         let _flight = self.flush_lock.lock().await;
         let auth = self.online_auth()?;
         let (connection, batch) = {
             let mut state = self.state.lock().await;
-            state.sync_owner(&auth, &self.api)?;
+            state.sync_owner(&auth.owner, &self.api)?;
             if state.next_send.is_none_or(|at| Instant::now() < at) {
                 return Ok(0);
             }
@@ -859,7 +1135,7 @@ impl Agent {
         let auth = self.auth()?;
         let (print, proof) = {
             let mut state = self.state.lock().await;
-            state.sync_owner(&auth, &self.api)?;
+            state.sync_owner(&auth.owner, &self.api)?;
             let Some(context) = state.context.clone() else {
                 return Ok(false);
             };
@@ -943,9 +1219,10 @@ impl Agent {
     }
     pub async fn run_sender(self: Arc<Self>) {
         loop {
-            // Os eventos vão primeiro; o print sai na volta em que não houve evento.
-            if self.flush().await.unwrap_or(0) == 0 {
-                let _ = self.flush_prints().await;
+            // Os eventos vão primeiro; o print sai na volta em que não houve evento, e a
+            // limpeza, na volta em que não houve nenhum dos dois.
+            if self.flush().await.unwrap_or(0) == 0 && !self.flush_prints().await.unwrap_or(false) {
+                let _ = self.purge().await;
             }
             tokio::select! {_ = self.wake.notified()=>{},_ = tokio::time::sleep(Duration::from_secs(2))=>{}}
         }

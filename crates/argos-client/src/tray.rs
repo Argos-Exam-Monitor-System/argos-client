@@ -1,7 +1,8 @@
 //! Ícone na área de notificação (T10): o que mostrar em cada estado.
 //!
 //! O menu não tem "Sair": o aluno não fecha o ARGOS (PT-PD-06). O "Sair da
-//! sessão" da PT-PD-05, que encerra a participação e não o programa, entra na T32.
+//! sessão" da PT-PD-05 encerra a participação, não o programa, e só fica ativo com a
+//! prova em andamento (SPEC-015, 7.1).
 //!
 //! Organização: este módulo decide a dica e se o ícone é colorido; `icon` desenha
 //! o olho em pixels; `win` (só no Windows) cria o ícone, o menu e o laço de
@@ -20,6 +21,8 @@ use crate::session::{ClientState, Phase};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrayView {
     pub colored: bool,
+    /// "Sair da sessão" ativo no menu.
+    pub can_leave: bool,
     phase: Phase,
     login_expired: bool,
 }
@@ -28,6 +31,7 @@ impl TrayView {
     pub fn of(state: &ClientState) -> Self {
         Self {
             colored: state.in_session(),
+            can_leave: state.can_leave(),
             phase: state.phase(),
             login_expired: state.login_expired(),
         }
@@ -68,6 +72,7 @@ mod tests {
         let view = TrayView::of(&ClientState::new());
 
         assert!(!view.colored);
+        assert!(!view.can_leave);
         assert_eq!(view.tooltip(), "ARGOS · fora da sessão: clique para entrar");
     }
 
@@ -76,6 +81,7 @@ mod tests {
         let view = TrayView::of(&in_exam());
 
         assert!(view.colored);
+        assert!(view.can_leave);
         assert_eq!(view.tooltip(), "ARGOS · prova em andamento");
     }
 

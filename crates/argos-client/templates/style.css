@@ -310,7 +310,7 @@ input[type=text][aria-invalid=true] {
    font-weight: 500;
 }
 
-/* Status: o olho do logo kit. Aguardando, a pupila pulsa devagar. */
+/* Status: quatro cantos e centro, em um ciclo menor que o refresh da página (5 s). */
 .status {
    display: flex;
    flex-direction: column;
@@ -327,19 +327,33 @@ input[type=text][aria-invalid=true] {
 }
 
 .status.waiting .eye circle {
+   transform-box: fill-box;
    transform-origin: center;
-   animation: pupila 2.4s ease-in-out infinite;
+   animation: pupila 4s ease-in-out infinite;
 }
 
 @keyframes pupila {
 
    0%,
+   90%,
    100% {
-      transform: scale(1);
+      transform: translate(0, 0);
    }
 
-   50% {
-      transform: scale(.78);
+   10%, 20% {
+      transform: translate(-95px, 55px);
+   }
+
+   30%, 40% {
+      transform: translate(95px, -55px);
+   }
+
+   50%, 60% {
+      transform: translate(95px, 55px);
+   }
+
+   70%, 80% {
+      transform: translate(-95px, -55px);
    }
 }
 

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Sair da sessão antes do fim?</h1>
+<div class="card">
+<div><b>O que acontece</b>Você deixa a prova agora, e o professor vê que você saiu. Antes, o ARGOS envia o que ainda falta; depois, este computador deixa de ser monitorado.</div>
+<div><b>Para voltar</b>Peça ingresso de novo, com o código da sessão, e aguarde a aprovação do professor.</div>
+<div><b>Sem conexão</b>Se o servidor não confirmar, a saída não acontece e o monitoramento continua.</div>
+</div>
+<form method="post" action="{{ f.base }}sair" class="actions">
+<button class="btn primary" type="submit" name="resposta" value="sair">Sim, sair da sessão</button>
+<a class="btn secondary" href="{{ f.base }}status">Continuar na prova</a>
+</form>
+{% endblock %}

@@ -464,6 +464,41 @@ async fn missing_agent_never_creates_a_fake_waiting_enrollment() {
 }
 
 #[tokio::test]
+async fn a_pending_update_blocks_the_enrollment_and_says_why() {
+    use argos_client::update::{PENDING_MESSAGE, UpdateGate, UpdateState};
+    use argos_common::update::Version;
+    let (app, client) = start().await;
+    let gate = Arc::new(UpdateGate::checking());
+    gate.set(UpdateState::Pending(Version::new(9, 9, 9)));
+    app.set_update_gate(Arc::clone(&gate));
+    app.force_signed_in();
+    let browser = Browser::open(&app, &client).await;
+    browser.post("aviso", "resposta=aceito").await;
+
+    // A página do código já avisa, antes de o aluno digitar.
+    let page = browser.get("codigo").await.text().await.unwrap();
+    assert!(page.contains("O ARGOS está sendo atualizado"));
+    let response = browser.post("codigo", "codigo=K7M2QX").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.text().await.unwrap().contains(PENDING_MESSAGE));
+    assert_eq!(app.snapshot().phase(), Phase::Code);
+
+    // Sem conseguir procurar, o ingresso segue (P-20): aqui ele para na falta do agente.
+    gate.set(UpdateState::Unavailable);
+    let page = browser.get("codigo").await.text().await.unwrap();
+    assert!(!page.contains("O ARGOS está sendo atualizado"));
+    let response = browser.post("codigo", "codigo=K7M2QX").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("O serviço do cliente não está disponível")
+    );
+}
+
+#[tokio::test]
 async fn unknown_notice_answer_is_a_bad_request() {
     let (app, client) = start().await;
     app.force_signed_in();
@@ -481,4 +516,54 @@ fn secrets_are_compared_whole() {
     assert!(!same_secret("abc", "abd"));
     assert!(!same_secret("abc", "abcd"));
     assert!(!same_secret("", "a"));
+}
+
+#[tokio::test]
+async fn leave_page_is_only_for_an_exam_in_progress() {
+    let (app, client) = start().await;
+    app.force_signed_in();
+    let browser = Browser::open(&app, &client).await;
+
+    let page = browser.get("sair").await;
+    assert_eq!(page.status(), StatusCode::SEE_OTHER);
+    let answer = browser.post("sair", "resposta=sair").await;
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn leave_without_confirmation_from_the_api_says_monitoring_goes_on() {
+    let (app, client) = start().await;
+    {
+        let mut inner = app.lock();
+        inner.state.signed_in();
+        inner.state.accept_notice(SystemTime::UNIX_EPOCH).unwrap();
+        inner.state.submit_code("K7M2QX").unwrap();
+        inner.state.approved().unwrap();
+    }
+    let browser = Browser::open(&app, &client).await;
+
+    let page = browser.get("sair").await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(
+        page.text()
+            .await
+            .unwrap()
+            .contains("Sair da sessão antes do fim?")
+    );
+    assert_eq!(
+        browser.post("sair", "resposta=outra").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    // Sem o núcleo do cliente, nada confirma a saída: a prova segue.
+    let answer = browser.post("sair", "resposta=sair").await;
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        answer
+            .text()
+            .await
+            .unwrap()
+            .contains("O monitoramento continua")
+    );
+    assert!(app.snapshot().can_leave());
+    assert!(!app.lock().leaving);
 }

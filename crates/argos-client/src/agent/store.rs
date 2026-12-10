@@ -1,4 +1,4 @@
-use argos_common::{ClientEvent, EnrollmentResponse, EventHmacInput, SignedBlacklist};
+use argos_common::{ClientEvent, EnrollmentResponse, EventHmacInput, Jwks, SignedBlacklist};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,40 @@ pub struct Context {
     pub deadline: Option<DateTime<Utc>>,
     pub blacklist: Option<SignedBlacklist>,
     pub ended: bool,
+    /// Horário da API no último heartbeat aceito (SPEC-015, P-04).
+    #[serde(default)]
+    pub server_time: Option<DateTime<Utc>>,
+    /// A coleta estava autorizada nesse heartbeat.
+    #[serde(default)]
+    pub authorized: bool,
+    /// Usuário do Windows do pedido de ingresso: só ele retoma a coleta sem rede.
+    #[serde(default)]
+    pub windows_user: Option<String>,
+    /// Chaves públicas que conferiram a blacklist gravada, para conferi-la de novo
+    /// numa retomada sem rede. São públicas, como a própria blacklist.
+    #[serde(default)]
+    pub keys: Option<Jwks>,
+}
+
+/// Tolerância do relógio do computador na retomada sem rede (SPEC-015, 7.1).
+const OFFLINE_CLOCK_TOLERANCE: chrono::Duration = chrono::Duration::seconds(5);
+
+impl Context {
+    /// A coleta pode voltar sem rede, com o relógio do computador em `now` (SPEC-015,
+    /// 7.1): conexão não encerrada, coleta autorizada no último heartbeat, relógio
+    /// não atrás do último horário da API (com 5 s de tolerância) e antes do
+    /// horário-limite gravado.
+    pub fn resumable_at(&self, now: DateTime<Utc>) -> bool {
+        let (Some(server), Some(deadline)) = (self.server_time, self.deadline) else {
+            return false;
+        };
+        !self.ended
+            && self.authorized
+            && server
+                .checked_sub_signed(OFFLINE_CLOCK_TOLERANCE)
+                .is_some_and(|earliest| now >= earliest)
+            && now < deadline
+    }
 }
 
 /// Valores de `events.confirmed`: 0 aguarda envio.
@@ -86,6 +120,7 @@ impl Queue {
         let db = Connection::open(directory.join("events.sqlite3"))?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
+            PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS stream_state (
                 connection TEXT PRIMARY KEY, owner TEXT NOT NULL, api_origin TEXT NOT NULL,
                 last_generated INTEGER NOT NULL CHECK(last_generated>=0), context TEXT NOT NULL);
@@ -115,6 +150,16 @@ impl Queue {
                 [],
             )?;
         }
+        // Eventos apagados pela limpeza (RNF-27): contam na conferência de linhas faltando.
+        let purged = db
+            .prepare("SELECT 1 FROM pragma_table_info('stream_state') WHERE name='purged'")?
+            .exists([])?;
+        if !purged {
+            db.execute(
+                "ALTER TABLE stream_state ADD COLUMN purged INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         Ok(Self {
             db,
             _lock: lock,
@@ -126,10 +171,32 @@ impl Queue {
         raw.map(|s| serde_json::from_str(&s).map_err(|_| QueueError::Inconsistent))
             .transpose()
     }
+    /// A conexão mais recente desta API para o usuário do Windows, se for dele: é a
+    /// candidata à retomada sem rede, quando ainda não há login (SPEC-015, 7.1).
+    pub fn latest_for_windows_user(
+        &self,
+        api: &str,
+        windows_user: &str,
+    ) -> Result<Option<Context>, QueueError> {
+        let raw: Option<String> = self
+            .db
+            .query_row(
+                "SELECT context FROM stream_state WHERE api_origin=? ORDER BY rowid DESC LIMIT 1",
+                [api],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let context: Context = serde_json::from_str(&raw).map_err(|_| QueueError::Inconsistent)?;
+        Ok((context.windows_user.as_deref() == Some(windows_user)).then_some(context))
+    }
     pub fn enroll(
         &mut self,
         owner: &str,
         api: &str,
+        windows_user: &str,
         response: &EnrollmentResponse,
     ) -> Result<Context, QueueError> {
         // Ids repetidos preservam o contador e os dados anteriores da mesma conexão.
@@ -146,6 +213,7 @@ impl Queue {
                 serde_json::from_str(&raw).map_err(|_| QueueError::Inconsistent)?;
             // A API aceitou um novo pedido nesta conexão: ela volta a valer.
             context.ended = false;
+            context.windows_user = Some(windows_user.into());
             self.save_context(&context)?;
             self.db.execute(
                 "UPDATE stream_state SET undeliverable=0 WHERE connection=?",
@@ -161,6 +229,10 @@ impl Queue {
             deadline: None,
             blacklist: None,
             ended: false,
+            server_time: None,
+            authorized: false,
+            windows_user: Some(windows_user.into()),
+            keys: None,
         };
         self.db.execute("INSERT INTO stream_state(connection,owner,api_origin,last_generated,context) VALUES(?,?,?,0,?)",params![context.connection_id.to_string(),owner,api,serde_json::to_string(&context).map_err(|_|QueueError::Inconsistent)?])?;
         Ok(context)
@@ -191,7 +263,8 @@ impl Queue {
     pub fn missing_rows(&self, connection: Uuid) -> Result<bool, QueueError> {
         let last = self.last_sequence(connection)?;
         let count: i64 = self.db.query_row(
-            "SELECT count(*) FROM events WHERE connection=?",
+            "SELECT (SELECT count(*) FROM events WHERE connection=?1)
+                  + (SELECT purged FROM stream_state WHERE connection=?1)",
             [connection.to_string()],
             |r| r.get(0),
         )?;
@@ -434,6 +507,58 @@ impl Queue {
         )?;
         Ok(())
     }
+    /// Limpeza local (RNF-27, SPEC-015, P-03). Em cada conexão encerrada que não tem
+    /// mais evento esperando envio nem print esperando, apaga os eventos confirmados e
+    /// as linhas dos prints resolvidos. Ficam o registro da conexão, sem a blacklist, e
+    /// os eventos recusados. Com `secure_delete`, o conteúdo apagado é sobrescrito, e
+    /// o WAL é esvaziado em seguida. Devolve quantas linhas saíram.
+    pub fn purge_ended(&mut self) -> Result<usize, QueueError> {
+        let candidates: Vec<(String, String)> = {
+            let mut query = self.db.prepare(
+                "SELECT s.connection, s.context FROM stream_state s
+                 WHERE (EXISTS(SELECT 1 FROM events e WHERE e.connection=s.connection AND e.confirmed=?1)
+                        OR EXISTS(SELECT 1 FROM evidences v WHERE v.connection=s.connection AND v.state<>0))
+                   AND NOT EXISTS(SELECT 1 FROM events e WHERE e.connection=s.connection AND e.confirmed=0)
+                   AND NOT EXISTS(SELECT 1 FROM evidences v WHERE v.connection=s.connection AND v.state=0)",
+            )?;
+            let rows = query.query_map([CONFIRMED], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut removed = 0;
+        for (connection, raw) in candidates {
+            let mut context: Context =
+                serde_json::from_str(&raw).map_err(|_| QueueError::Inconsistent)?;
+            if !context.ended {
+                continue;
+            }
+            context.blacklist = None;
+            context.keys = None;
+            let tx = self.db.transaction()?;
+            let prints = tx.execute(
+                "DELETE FROM evidences WHERE connection=? AND state<>0",
+                [&connection],
+            )?;
+            let events = tx.execute(
+                "DELETE FROM events WHERE connection=? AND confirmed=?",
+                params![connection, CONFIRMED],
+            )?;
+            tx.execute(
+                "UPDATE stream_state SET purged=purged+?, context=? WHERE connection=?",
+                params![
+                    i64::try_from(events).map_err(|_| QueueError::Inconsistent)?,
+                    serde_json::to_string(&context).map_err(|_| QueueError::Inconsistent)?,
+                    connection
+                ],
+            )?;
+            tx.commit()?;
+            removed += prints + events;
+        }
+        if removed > 0 {
+            self.db
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        }
+        Ok(removed)
+    }
     /// Total de eventos gravados e quantos ainda aguardam envio.
     pub fn counts(&self, connection: Uuid) -> Result<(i64, i64), QueueError> {
         Ok(self.db.query_row("SELECT count(*),coalesce(sum(CASE WHEN confirmed=0 THEN 1 ELSE 0 END),0) FROM events WHERE connection=?",[connection.to_string()],|r|Ok((r.get(0)?,r.get(1)?)))?)
@@ -455,7 +580,12 @@ mod tests {
             status: ParticipationStatus::Approved,
         };
         queue
-            .enroll("synthetic-owner", "http://127.0.0.1/api/v1/", &response)
+            .enroll(
+                "synthetic-owner",
+                "http://127.0.0.1/api/v1/",
+                "synthetic-user",
+                &response,
+            )
             .unwrap();
         (queue, connection, directory)
     }
@@ -548,6 +678,210 @@ mod tests {
         assert_eq!(queue.counts(connection).unwrap(), (0, 0));
         assert_eq!(queue.last_sequence(connection).unwrap(), 0);
         assert_eq!(queue.print_counts(connection).unwrap(), [0; 5]);
+        drop(queue);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// Grava um evento comum sem print e devolve o evento.
+    fn plain(queue: &mut Queue, connection: Uuid) -> ClientEvent {
+        queue
+            .append(connection, None, |sequence| {
+                Ok(ClientEvent {
+                    fields: EventHmacInput {
+                        id: Some(Uuid::new_v4()),
+                        connection_id: Some(connection),
+                        sequence: Some(sequence),
+                        event_type: Some("window_focus_changed".into()),
+                        classification: Some(Classification::Record),
+                        ..EventHmacInput::default()
+                    },
+                    hmac: None,
+                })
+            })
+            .unwrap()
+            .0
+    }
+
+    fn end(queue: &Queue) {
+        let mut context = queue
+            .restore("synthetic-owner", "http://127.0.0.1/api/v1/")
+            .unwrap()
+            .unwrap();
+        context.ended = true;
+        queue.save_context(&context).unwrap();
+    }
+
+    fn rows(queue: &Queue, table: &str) -> i64 {
+        queue
+            .db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn cleanup_waits_for_the_end_and_for_everything_pending() {
+        let (mut queue, connection, directory) = queue();
+        let sent = plain(&mut queue, connection);
+        let waiting = plain(&mut queue, connection);
+        queue.confirm(connection, &[sent]).unwrap();
+        // Conexão ainda valendo: nada sai.
+        assert_eq!(queue.purge_ended().unwrap(), 0);
+        end(&queue);
+        // Encerrada, mas com evento esperando envio: nada sai.
+        assert_eq!(queue.purge_ended().unwrap(), 0);
+        queue.confirm(connection, &[waiting]).unwrap();
+        let (print, _) = alert(&mut queue, connection, 100);
+        // Print esperando envio também segura a limpeza.
+        assert_eq!(queue.purge_ended().unwrap(), 0);
+        let pending = queue.pending(connection).unwrap();
+        queue.confirm(connection, &pending).unwrap();
+        queue.settle_print(print, PrintState::Received).unwrap();
+        assert_eq!(queue.purge_ended().unwrap(), 4);
+        assert_eq!(rows(&queue, "events"), 0);
+        assert_eq!(rows(&queue, "evidences"), 0);
+        // O registro da conexão fica, encerrado e sem a blacklist.
+        let context = queue
+            .restore("synthetic-owner", "http://127.0.0.1/api/v1/")
+            .unwrap()
+            .unwrap();
+        assert!(context.ended && context.blacklist.is_none());
+        assert_eq!(queue.last_sequence(connection).unwrap(), 3);
+        // Nada mais a limpar: não repete.
+        assert_eq!(queue.purge_ended().unwrap(), 0);
+        drop(queue);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn cleanup_keeps_refused_events_and_counts_what_it_removed() {
+        let (mut queue, connection, directory) = queue();
+        let sent = plain(&mut queue, connection);
+        let refused = plain(&mut queue, connection);
+        queue.confirm(connection, &[sent]).unwrap();
+        queue
+            .reject(connection, std::slice::from_ref(&refused))
+            .unwrap();
+        end(&queue);
+        assert_eq!(queue.purge_ended().unwrap(), 1);
+        let kept = queue
+            .db
+            .query_row("SELECT id FROM events", [], |r| r.get::<_, String>(0))
+            .unwrap();
+        assert_eq!(Some(kept), refused.fields.id.map(|id| id.to_string()));
+        // O que a limpeza apagou não é confundido com linha faltando, nem depois de a
+        // mesma conexão voltar a valer.
+        assert!(!queue.missing_rows(connection).unwrap());
+        let response = EnrollmentResponse {
+            participation_id: Uuid::new_v4(),
+            connection_id: connection,
+            status: ParticipationStatus::Approved,
+        };
+        queue
+            .enroll(
+                "synthetic-owner",
+                "http://127.0.0.1/api/v1/",
+                "synthetic-user",
+                &response,
+            )
+            .unwrap();
+        assert!(!queue.missing_rows(connection).unwrap());
+        plain(&mut queue, connection);
+        assert!(!queue.missing_rows(connection).unwrap());
+        drop(queue);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn cleanup_overwrites_the_content_and_empties_the_wal() {
+        let (mut queue, connection, directory) = queue();
+        let secure: i64 = queue
+            .db
+            .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(secure, 1);
+        for _ in 0..20 {
+            let event = plain(&mut queue, connection);
+            queue.confirm(connection, &[event]).unwrap();
+        }
+        end(&queue);
+        let wal = directory.join("events.sqlite3-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        assert_eq!(queue.purge_ended().unwrap(), 20);
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+        drop(queue);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    fn context(at: &str, deadline: &str) -> Context {
+        Context {
+            owner: "synthetic-owner".into(),
+            api_origin: "http://127.0.0.1/api/v1/".into(),
+            participation_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            deadline: Some(deadline.parse().unwrap()),
+            blacklist: None,
+            ended: false,
+            server_time: Some(at.parse().unwrap()),
+            authorized: true,
+            windows_user: Some("synthetic-user".into()),
+            keys: None,
+        }
+    }
+
+    #[test]
+    fn offline_resume_needs_authorization_a_clock_not_behind_and_time_left() {
+        let saved = context("2026-12-09T12:00:00Z", "2026-12-09T13:00:00Z");
+        let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        assert!(saved.resumable_at(at("2026-12-09T12:10:00Z")));
+        // Até 5 s atrás do último horário da API ainda vale.
+        assert!(saved.resumable_at(at("2026-12-09T11:59:55Z")));
+        assert!(!saved.resumable_at(at("2026-12-09T11:59:54Z")));
+        // No horário-limite gravado, não.
+        assert!(!saved.resumable_at(at("2026-12-09T13:00:00Z")));
+        let mut ended = saved.clone();
+        ended.ended = true;
+        assert!(!ended.resumable_at(at("2026-12-09T12:10:00Z")));
+        let mut waiting = saved.clone();
+        waiting.authorized = false;
+        assert!(!waiting.resumable_at(at("2026-12-09T12:10:00Z")));
+        let mut never = saved;
+        never.server_time = None;
+        assert!(!never.resumable_at(at("2026-12-09T12:10:00Z")));
+    }
+
+    #[test]
+    fn contexts_saved_before_this_version_still_open_and_do_not_resume() {
+        let old = r#"{"owner":"synthetic-owner","api_origin":"http://127.0.0.1/api/v1/",
+            "participation_id":"00000000-0000-4000-8000-000000000001",
+            "connection_id":"00000000-0000-4000-8000-000000000002",
+            "deadline":"2026-12-09T13:00:00Z","blacklist":null,"ended":false}"#;
+        let context: Context = serde_json::from_str(old).unwrap();
+        assert!(!context.authorized && context.windows_user.is_none());
+        assert!(!context.resumable_at("2026-12-09T12:10:00Z".parse().unwrap()));
+    }
+
+    #[test]
+    fn only_the_windows_user_of_the_latest_enrollment_is_offered_the_resume() {
+        let (queue, _, directory) = queue();
+        let api = "http://127.0.0.1/api/v1/";
+        assert!(
+            queue
+                .latest_for_windows_user(api, "synthetic-user")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            queue
+                .latest_for_windows_user(api, "other-user")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            queue
+                .latest_for_windows_user("http://127.0.0.1/outra/api/v1/", "synthetic-user")
+                .unwrap()
+                .is_none()
+        );
         drop(queue);
         let _ = std::fs::remove_dir_all(directory);
     }

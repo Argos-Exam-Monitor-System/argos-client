@@ -22,6 +22,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/aviso", get(show_notice).post(answer_notice))
         .route("/codigo", get(show_code).post(submit_code))
         .route("/status", get(show_status))
+        .route("/sair", get(show_leave).post(confirm_leave))
         .route(ICON_PATH, get(app_icon))
         .route(CALLBACK_PATH, get(callback))
 }
@@ -153,7 +154,12 @@ async fn show_code(State(app): State<Arc<App>>) -> Response {
         drop(inner);
         return app.go("");
     }
-    app.page(&inner, |ctx| pages::code(ctx, "", None))
+    // Com a versão nova já encontrada, avisa antes de o aluno digitar o código (D-04).
+    let gate = app.update_gate();
+    let message = gate
+        .blocks_enrollment(gate.current())
+        .then_some(argos_client::update::PENDING_MESSAGE);
+    app.page(&inner, |ctx| pages::code(ctx, "", message))
         .into_response()
 }
 
@@ -206,6 +212,11 @@ async fn submit_code(State(app): State<Arc<App>>, Form(form): Form<CodeForm>) ->
     // a guarda libera o ingresso mesmo assim, em vez de deixá-lo travado até reiniciar.
     let enrolling = EnrollingGuard(Arc::clone(&app));
     let result=async{
+        // Atualização pendente trava o ingresso; a procura que não termina, não (D-04, P-20).
+        let gate=app.update_gate();
+        if gate.blocks_enrollment(gate.settled(argos_client::update::CHECK_TIMEOUT).await){
+            return Err(argos_client::update::PENDING_MESSAGE);
+        }
         let backend=app.backend().ok_or("O serviço do cliente não está disponível. Confira a configuração e tente novamente.")?;
         let owner=backend.agent.owner_key().map_err(|_|"Entre novamente antes de solicitar o ingresso.")?;
         let snapshot=tokio::task::spawn_blocking(move||backend.snapshot.capture()).await.map_err(|_|"Não foi possível obter a situação inicial do computador.")?
@@ -216,6 +227,8 @@ async fn submit_code(State(app): State<Arc<App>>, Form(form): Form<CodeForm>) ->
             Ok(_)=>Ok(()),
             Err(argos_client::agent::AgentError::Api(error))if error.status==422=>Err("Código de ingresso inválido."),
             Err(argos_client::agent::AgentError::Login)=>Err("Entre novamente antes de solicitar o ingresso."),
+            Err(argos_client::agent::AgentError::Updating)=>Err(argos_client::update::PENDING_MESSAGE),
+            Err(argos_client::agent::AgentError::UpdateProtection)=>Err("Não foi possível proteger a sessão contra atualizações. Solicite a reinstalação do ARGOS."),
             Err(_)=>Err("Não foi possível enviar o pedido de ingresso. Confira a conexão e tente novamente."),
         }
     }.await;
@@ -276,4 +289,88 @@ async fn show_status(State(app): State<Arc<App>>) -> Response {
         )
     })
     .into_response()
+}
+
+async fn show_leave(State(app): State<Arc<App>>) -> Response {
+    let inner = app.lock();
+    if !inner.state.can_leave() {
+        drop(inner);
+        return app.go("");
+    }
+    app.page(&inner, pages::leave).into_response()
+}
+
+#[derive(Deserialize)]
+struct LeaveForm {
+    resposta: String,
+}
+
+/// Marca o fim de um "Sair da sessão", inclusive quando o handler é cancelado.
+struct LeavingGuard(Arc<App>);
+impl Drop for LeavingGuard {
+    fn drop(&mut self) {
+        self.0.lock().leaving = false;
+    }
+}
+
+/// Envia os pendentes e pede a saída à API (`PT-PD-05`, SPEC-015, 7.1). Só a
+/// confirmação da API para o monitoramento; sem ela, a página diz que ele continua.
+async fn confirm_leave(State(app): State<Arc<App>>, Form(form): Form<LeaveForm>) -> Response {
+    if form.resposta != "sair" {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    {
+        let mut inner = app.lock();
+        if !inner.state.can_leave() {
+            drop(inner);
+            return app.go("");
+        }
+        if inner.leaving {
+            let html = app.page(&inner, |ctx| {
+                pages::message(
+                    ctx,
+                    Phase::InExam,
+                    "Saída em andamento",
+                    "O ARGOS já está enviando o que falta e pedindo a saída. Aguarde a resposta na outra aba.",
+                    None,
+                )
+            });
+            return (StatusCode::CONFLICT, html).into_response();
+        }
+        inner.leaving = true;
+    }
+    let leaving = LeavingGuard(Arc::clone(&app));
+    let result = match app.backend() {
+        Some(backend) => backend.agent.leave().await,
+        None => Err(argos_client::agent::AgentError::Unauthorized),
+    };
+    drop(leaving);
+    let status_link = (format!("{BASE}status"), "Ver status");
+    let login_link = (format!("{BASE}login"), "Entrar de novo");
+    let (status, title, text, link) = match result {
+        Ok(()) => (
+            StatusCode::OK,
+            "Participação encerrada",
+            "Você saiu da sessão, e o ARGOS parou de monitorar este computador. Para voltar à prova, peça ingresso de novo pelo ícone do ARGOS.",
+            &status_link,
+        ),
+        Err(argos_client::agent::AgentError::Login) => (
+            StatusCode::UNAUTHORIZED,
+            "Entre de novo para sair",
+            "Seu login venceu. Entre de novo e use “Sair da sessão” outra vez. Enquanto isso, o monitoramento continua.",
+            &login_link,
+        ),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Não foi possível sair agora",
+            "O servidor não confirmou a saída, por falta de conexão ou outra falha. O monitoramento continua; tente de novo pelo ícone do ARGOS quando a rede voltar.",
+            &status_link,
+        ),
+    };
+    let inner = app.lock();
+    let phase = inner.state.phase();
+    let html = app.page(&inner, |ctx| {
+        pages::message(ctx, phase, title, text, Some((&link.0, link.1)))
+    });
+    (status, html).into_response()
 }
