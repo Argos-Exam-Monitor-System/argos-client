@@ -8,7 +8,7 @@
 | Repositório / issue | argos-client / [#15](https://github.com/Argos-Exam-Monitor-System/argos-client/issues/15) (T32) |
 | Tarefa | Cliente pronto para a prova: protegido, instalado pelo administrador, usado pelo aluno sem administrador e leve |
 | Tipo / status | feat / EM REVISÃO — entrega 1 integrada (PR #32); entrega 2 opcional (D-03); entrega 3 no PR #33 em rascunho: instalação, desinstalação/reinstalação, permissões, início automático e reboot durante prova aprovados neste computador; JWKS corrigido e protocolo validado em produção; conta de laboratório, revisão visual da UI, atualização real, revisão humana e entrega 4 pendentes |
-| Versão / data | 0.13 / 10/12/2026 |
+| Versão / data | 0.14 / 10/12/2026 |
 | Responsável | Murilo (@murlokfs) |
 | Dependências formais | T24 (#12) e T25 (#13) integradas em `develop`; T10 (bandeja e páginas locais). No backend, já em `develop`: `POST /participations/{id}/leave` (`PT-PD-05`) e o aceite de eventos sem HMAC com `client_restarted_offline` (`015-P-02`) |
 | Entregas | Quatro, cada uma com branch e PR próprios para `develop`, mencionando a #15 (D-01). A segunda ficou opcional (D-03); a issue fecha depois da terceira e da quarta |
@@ -1206,6 +1206,42 @@ O PR mantém explícitos os reflexos de D-03/D-04 ainda pendentes em `docs/proje
 que exigem PR próprio na infraestrutura e revisão do Murilo. O CI do novo commit
 deve ser consultado no GitHub; os resultados remotos de 0.1.0 não aprovam por
 antecipação o novo código. Os testes amplos na máquina seguem pausados.
+
+### 12.23 Ajustes do aviso e da animação (10/12/2026)
+
+Escopo final solicitado pelo Murilo para o mesmo PR: remover o selo "Texto
+provisório" e a frase "Sem o aceite, o pedido de ingresso não é enviado. O aceite
+fica registrado com data e hora.", e fazer o olho visitar os quatro cantos na
+ordem inferior esquerdo, superior direito, inferior direito, superior esquerdo,
+voltando ao centro. O pedido de botão de logout foi cancelado pelo responsável;
+nenhum botão, rota ou mudança de autenticação é incluído.
+
+Plano: ajustar os templates/CSS, conferir os testes existentes da renderização
+nativa e a apresentação em uma prévia isolada, registrar os resultados e enviar
+ao PR #33. Não há nova dependência da aplicação ou mudança no protocolo.
+
+O ciclo CSS de quatro segundos termina antes da atualização da página de status,
+que ocorre a cada cinco segundos; usa os quatro deslocamentos e retorna ao centro.
+`prefers-reduced-motion` continua desativando a animação.
+
+A remoção do selo foi solicitada diretamente pelo Murilo, mas não aprova o texto
+definitivo nem a base legal (T43). Existe uma divergência documental explícita
+com `0312-aviso`, que ainda pede a marca visual; seu alinhamento na fonte comum
+requer PR próprio no argos-infra. Este PR remove a marca conforme a instrução
+atual do responsável, preserva o conteúdo do aviso e não altera `docs/project`.
+
+| Verificação do ajuste visual | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy -p argos-client --all-targets --locked -j 1 -- -D warnings` | PASS; `target/pr33-review/html-final-clippy.txt` |
+| `cargo test -p argos-client --bin argos-client web::pages::tests --locked -j 1` | PASS, 14 testes de renderização nativa, zero falhas; `CARGO_INCREMENTAL=0`, log `target/pr33-review/html-final-pages-tests.txt` |
+| Prévia isolada em Edge headless, 1000 px e 390 px | PASS; fontes dos templates adaptadas ao Jinja2 somente para prévia, sem modificar o aplicativo instalado. Capturas e `results.json` em `target/pr33-review/html-review`; textos ausentes e sem rolagem horizontal |
+| Animação CSS no navegador | PASS; centro, `(-95,55)`, `(95,-55)`, `(95,55)`, `(-95,-55)`, centro; movimento reduzido desativa a animação |
+| `git diff --check` | PASS |
+
+O MSI existente não foi regenerado ou reinstalado por esse ajuste. O CI do PR
+compila os templates no executável e gera o MSI atualizado; não se atribuem a
+esta revisão os resultados de instalação dos pacotes anteriores.
 
 ## 13. Definition of Done
 

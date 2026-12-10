@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-{% if provisional %}<span class="badge">Texto provisório</span>
-{% endif %}<h1>Antes de entrar na prova, leia o que o ARGOS observa</h1>
+<h1>Antes de entrar na prova, leia o que o ARGOS observa</h1>
 {% if refused %}<div class="alert" role="alert">Você não aceitou o monitoramento, então o pedido de ingresso não será enviado. Se mudar de ideia, leia de novo e aceite.</div>
 {% endif %}<div class="card">
 <div><b>Quando</b>Só entre o início da sessão e o fim ou o horário-limite. Antes e depois disso, nada é coletado.</div>
@@ -14,5 +13,4 @@
 <button class="btn primary" type="submit" name="resposta" value="aceito">Li e aceito o monitoramento</button>
 <button class="btn secondary" type="submit" name="resposta" value="recuso">Não aceito</button>
 </form>
-<p class="muted">Sem o aceite, o pedido de ingresso não é enviado. O aceite fica registrado com data e hora.</p>
 {% endblock %}
