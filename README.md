@@ -14,34 +14,39 @@ implementar, leia o [registro de decisões](https://github.com/Argos-Exam-Monito
 
 > Estado atual: bandeja/login (T10), HMAC (T16) e núcleo T24 de ingresso, heartbeat,
 > blacklist, fila e reenvio em revisão incremental, com resultados resumidos na
-> [SPEC-012](docs/specs/012-fila-local-blacklist-e-reenvio.md) e critérios obrigatórios ainda bloqueados. Modos completos de coleta contínua, prints (T25)
-> e serviço/instalação/proteção (T32) continuam nas suas tarefas.
+> [SPEC-012](docs/specs/012-fila-local-blacklist-e-reenvio.md) e critérios obrigatórios ainda bloqueados. Modos completos de coleta contínua e prints (T25)
+> continuam nas suas tarefas. Da T32, a saída e o reinício sem rede (entrega 1) e o instalador
+> com atualização automática (entrega 3) estão em revisão na
+> [SPEC-015](docs/specs/015-protecao-horario-limite-e-instalador.md).
 > A T16 implementa a forma canônica e o HMAC dos eventos em `argos-common`; resultados e
 > limites estão na [SPEC-008](docs/specs/008-vetor-hmac.md).
 
 ## Como o cliente é instalado e em que contas ele roda
 
-Arquitetura decidida em `PT-PD-06` e `0312-MSI`:
+Arquitetura de `PT-PD-06` e `0312-MSI`, com a divisão em serviço deixada como opcional
+(SPEC-015, D-03):
 
 - O **administrador** instala um **MSI por máquina** (WiX `perMachine`). O programa fica em
-  `Program Files` e os dados em `C:\ProgramData\Argos`, com permissão só para a conta do serviço
-  e os administradores.
-- O **serviço ARGOS** roda na conta virtual `NT SERVICE\ArgosAgent`, **sem privilégios de
-  administrador** e separada da conta do aluno. Ele guarda a chave HMAC só em memória, mantém a
-  fila local e faz o envio à API. O serviço inicia com o Windows.
-- O **agente de tela** (print, janelas e navegador) e a **bandeja** (login, aviso e código) rodam
-  na **conta do aluno**. Quem impede o aluno de encerrar o cliente é o ambiente dos laboratórios
-  (SPEC-015, D-02); a queda deles gera alerta pelo serviço. A bandeja entrega o token ao serviço
-  por um named pipe local.
-- O **aluno usa o cliente sem ser administrador**: a bandeja abre no login dele, e a instalação
-  já foi feita pelo administrador.
+  `C:\Program Files\ARGOS`, que o aluno só lê e executa.
+- O **cliente** (`argos-client.exe`) abre no login de qualquer usuário e roda **na conta do
+  aluno**, num processo só: bandeja, login, coleta, fila e envio. A fila fica em
+  `%LOCALAPPDATA%\Argos`, no perfil de cada aluno. Quem impede o aluno de encerrar o cliente é o
+  ambiente dos laboratórios (SPEC-015, D-02).
+- A **configuração de produção** (endereço da API e do Keycloak) fica em `HKLM\SOFTWARE\Argos`,
+  gravada pelo MSI. Com ela, o cliente ignora as variáveis `ARGOS_*`, que o aluno poderia criar.
+- O **atualizador** (`argos-update.exe`) roda como SYSTEM, por uma tarefa agendada, no login de
+  qualquer usuário. Ele instala a versão nova assinada das GitHub Releases quando nenhuma sessão
+  tem prova em andamento (SPEC-015, D-04).
+  No MSI, o nome inclui a versão (`argos-update-X.Y.Z.exe`), para a tarefa usar o
+  atualizador novo mesmo enquanto o anterior ainda está em execução.
+- O **aluno usa o cliente sem ser administrador**.
 
-Quantos executáveis o MSI instala, e se um mesmo binário atende serviço, agente e bandeja por
-modos de execução, é decisão da T10 e da T32.
+O serviço separado da conta do aluno (`NT SERVICE\ArgosAgent`), previsto na entrega 2 da
+SPEC-015, é opcional e não está implementado.
 
 ## Estrutura
 
-Um workspace Cargo com seis crates em `crates/`:
+Um workspace Cargo com sete crates em `crates/`:
 
 | Crate | Tipo | O que faz |
 |---|---|---|
@@ -49,6 +54,7 @@ Um workspace Cargo com seis crates em `crates/`:
 | `argos-rules` | biblioteca | Classificador: achado vira registro ou alerta. Regras dos modos de coleta: o que mudou entre duas leituras, quais processos formam um programa, como o texto da barra vira endereço e quando o alerta pede captura (T11, T18 e T31). **Não usa nada do Windows** |
 | `argos-collectors` | biblioteca | Leituras do Windows atrás de traits: inventário inicial, processos, janela em foco e janelas ocultas da captura (T11); endereço do Chrome e do Edge, depurador, relógio, sessão, extensões, monitores e unidades (T18 e T31) |
 | `argos-client` | executável | O programa do aluno: junta tudo, faz login, mostra o ícone e envia |
+| `argos-update` | executável | Atualizador: roda como SYSTEM no login e instala a versão nova assinada (T32) |
 | `argos-provoker` | executável | Ferramenta de teste: simula as colas numa máquina de teste, um cenário por vez |
 | `argos-mock` | executável | Servidor de mentira que finge ser a API, para testar sem o backend |
 
@@ -56,12 +62,15 @@ Um workspace Cargo com seis crates em `crates/`:
 argos-common ◄── argos-rules ◄── argos-client ──► argos-collectors
 ```
 
-As bibliotecas vão embutidas no executável do cliente. O `argos-provoker` e o `argos-mock` são só
-para testes e não entram no MSI.
+As bibliotecas vão embutidas nos executáveis. O MSI instala o `argos-client` e o `argos-update`;
+o `argos-provoker` e o `argos-mock` são só para testes e não entram nele.
 
 **Isolamento do Windows (RNF-12):** o código de coleta que chama o Windows fica no
-`argos-collectors`. No `argos-client`, só o ícone da bandeja (`tray/win.rs`) e o controle de uma
-instância por vez (`single_instance.rs`) chamam o Windows, em módulos à parte. As regras de
+`argos-collectors`. No `argos-client`, só o ícone da bandeja (`tray/win.rs`), o controle de uma
+instância por vez (`single_instance.rs`), a leitura do registro e da pasta do perfil
+(`settings.rs`) e o sinal de prova para o atualizador (`monitoring_flag.rs`) chamam o Windows, em
+módulos à parte. No `argos-update`, o que é do Windows fica em `system.rs`; a volta de
+atualização (`flow.rs`) é testada com uma máquina falsa. As regras de
 sessão, páginas e login ficam fora deles e são testadas sem o Windows. Todo esse código é marcado
 com `#[cfg(windows)]`, e as dependências do Windows ficam em `[target.'cfg(windows)'.dependencies]`.
 Assim o `argos-rules` compila e é testado em qualquer sistema. Para conferir: `cargo tree -p
@@ -87,7 +96,7 @@ cargo run -p argos-client            # roda o cliente
 cargo run -p argos-mock              # sobe a API de mentira em http://127.0.0.1:8090
 cargo run -p argos-provoker -- <cenário>   # roda um cenário de teste (sem argumento, lista os cenários)
 
-cargo build -p argos-client --release      # versão otimizada, a que entra no MSI
+cargo build --release -p argos-client -p argos-update   # versões otimizadas, as que entram no MSI
 ```
 
 O `-p` escolhe o crate; o `--` separa os argumentos do Cargo dos argumentos do programa.
@@ -131,8 +140,8 @@ O login usa o Keycloak do [argos-infra](https://github.com/Argos-Exam-Monitor-Sy
 (realm `argos-dev`, cliente público `argos-client` com PKCE). Para ingresso e heartbeat,
 a API e suas dependências também precisam estar disponíveis; o Compose base da infra não
 provisiona automaticamente todos os componentes. Consulte os READMEs da infra e do backend.
-Até a T32 instalar o serviço e as permissões de produção, o núcleo roda no mesmo processo
-com diretório de desenvolvimento indicado explicitamente:
+Sem a instalação pelo MSI, o cliente roda no modo de desenvolvimento, configurado pelas
+variáveis de ambiente, com a pasta da fila indicada explicitamente:
 
 ```powershell
 $env:ARGOS_API_BASE_URL = 'http://localhost:8080/api/v1'
@@ -158,6 +167,10 @@ cargo run -p argos-client
 - Os prints vão para o Serviço de Evidências na mesma origem da API, em `/evidence/`. Só no
   desenvolvimento, com o serviço em outra porta, defina `ARGOS_EVIDENCE_BASE_URL` (por exemplo
   `http://localhost:8082/evidence/`). Vale a mesma regra: `https`, ou `http` só em `localhost`.
+- Atualização automática no desenvolvimento: defina `ARGOS_UPDATE_URL` (endereço de um
+  `argos-update.json`, aceita `http` local) e `ARGOS_UPDATE_PUBLIC_KEY` (Base64 da chave pública
+  de teste). Sem as duas, o cliente não procura versão nova.
+- Com o cliente instalado pelo MSI (existe `HKLM\SOFTWARE\Argos`), nenhuma dessas variáveis vale.
 
 As páginas são servidas pelo próprio cliente em `http://127.0.0.1:{porta}`, numa porta livre, e
 só abrem pelo ícone: cada clique cria um link de uso único que dá ao navegador o cookie das
@@ -467,6 +480,112 @@ SHA-256 declarado), no JPEG baixado pela API, que o lê no MinIO, e na chave do 
 [SPEC-015](docs/specs/015-protecao-horario-limite-e-instalador.md) registra as decisões e os
 resultados.
 
+## Instalador MSI e atualização automática (T32, entrega 3)
+
+**Gerar o MSI.** O CI gera o MSI em todo PR (job `MSI`, artefato `msi`) e confere as tabelas dele
+sem instalar. Para gerar na sua máquina, precisa do SDK do .NET:
+
+```powershell
+cargo build --release --locked -p argos-client -p argos-update
+dotnet tool install --global wix --version 7.0.1
+wix eula accept wix7          # licença OSMF do WiX: taxa só para uso com receita (SPEC-015, L-07)
+./installer/build-msi.ps1     # gera target/msi/argos-client.msi
+./installer/check-msi.ps1 -Msi target/msi/argos-client.msi
+```
+
+**Instalar** (como administrador, numa máquina de teste):
+
+```powershell
+msiexec /i argos-client.msi
+```
+
+- Sem parâmetros, usa produção: API `https://argos.murlok.dev/api/v1` e Keycloak
+  `https://argos.murlok.dev/auth/realms/argos`.
+- `API_URL` e `KEYCLOAK_ISSUER` são opcionais e permitem usar outro ambiente com `https`.
+  Valores explícitos prevalecem sobre o registro existente, que prevalece sobre os padrões.
+  `UPDATE_URL` (opcional, `https`) troca o endereço do arquivo de versão, por exemplo por um espelho.
+- O MSI instala os dois executáveis em `C:\Program Files\ARGOS`, a entrada de início no login em
+  `HKLM\...\Run`, a configuração em `HKLM\SOFTWARE\Argos` (com a versão instalada em `Version`) e
+  a tarefa `\ARGOS\Atualizar`. Numa atualização, as propriedades vêm do registro.
+- **Desinstalar** (`msiexec /x argos-client.msi`, ou Configurações > Aplicativos) remove o
+  programa, a entrada de início, a configuração, a tarefa e `C:\ProgramData\Argos`. As filas
+  ficam nos perfis dos alunos; a limpeza da entrega 1 já as esvazia depois de cada prova.
+
+**Como a atualização funciona (D-04).** No login:
+
+1. O cliente procura a versão nova antes de liberar o ingresso. Com uma versão nova assinada,
+   a página do código diz "O ARGOS está sendo atualizado" e não deixa entrar numa sessão. Uma
+   prova já em andamento nunca é bloqueada.
+2. O atualizador, como SYSTEM, procura a mesma versão, baixa o MSI para
+   `C:\ProgramData\Argos\Atualizacoes` e confere tamanho e SHA-256. Se nenhuma sessão tem prova
+   em andamento e ele obtém a reserva exclusiva, fecha os clientes, instala e reabre o
+   cliente em cada sessão com usuário.
+3. Se a procura ou a instalação falha, ou há prova em outra sessão, o atualizador grava
+   `UpdateNotInstalled` em `HKLM\SOFTWARE\Argos`, e o cliente libera o ingresso na hora. Sem esse
+   aviso, a trava cai sozinha depois de 10 minutos.
+
+O instalador cria `C:\ProgramData\Argos\update.lock`, sem conteúdo, com leitura para
+os usuários e controle só para SYSTEM e Administradores. Cada cliente mantém uma reserva
+compartilhada desde o pedido de ingresso, incluindo a espera por aprovação e a retomada
+depois de reinício. O atualizador precisa da reserva exclusiva antes de fechar os clientes
+e a mantém até terminar a instalação, inclusive nas tentativas com `1618`. O prazo vencido
+de uma sessão que ainda pode ser estendida conserva a reserva; o fim confirmado a libera.
+Uma falha na procura de release não contorna essa proteção. O arquivo não deve ser apagado
+ou substituído durante uma atualização.
+
+O log do atualizador fica em `C:\ProgramData\Argos\Atualizacoes\argos-update.log`, só com
+versões, códigos e motivos.
+
+**Chave de assinatura.** O par ECDSA P-256 desta entrega foi gerado em 10/12/2026, por
+solicitação do Murilo. A pública está em `crates/argos-common/src/update_public_key.txt`,
+como Base64 dos 65 bytes SEC1; a privada foi entregue a ele em PEM PKCS#8, num arquivo
+local protegido fora do repositório.
+
+O Murilo deve cadastrar o segredo de repositório `ARGOS_UPDATE_SIGNING_KEY` no GitHub do
+`argos-client`, usando o conteúdo completo desse PEM, incluindo as linhas de início e fim.
+Esse cadastro usa o par já gerado. A chave privada permanece fora do código, dos logs e
+das conversas; guarde uma cópia em um cofre de segredos.
+
+A alteração da pública precisa entrar no PR. O segredo foi cadastrado pelo Murilo e sua
+existência foi confirmada pela API do GitHub em 10/12/2026. O workflow confere se a privada
+do segredo corresponde à pública embutida antes de assinar; um segredo ausente ou diferente
+interrompe a publicação dos artefatos. A primeira execução remota da assinatura continua
+pendente; a API não permite consultar o valor do segredo.
+
+**Publicar uma versão.** A publicação continua manual (`0612-deploy-release`); o build e o
+upload são automáticos, antes dela:
+
+1. Suba a versão em `[workspace.package]` do `Cargo.toml`, atualize o `Cargo.lock` e revise o
+   PR para `develop`. Integre `develop → main` com o CI aprovado.
+2. Crie e envie a tag estável `vX.Y.Z` no commit aprovado da `main`. O push da tag dispara
+   [`release.yml`](.github/workflows/release.yml). A tag deve existir antes de publicar a release.
+3. O workflow confere o commit real da tag, inclusive anotada, contra a `main` remota e a
+   versão do workspace; compila com `--locked`, gera o MSI com WiX 7.0.1 e confere suas tabelas.
+   Valida a correspondência da chave do segredo com a pública, assina o manifesto com P-256
+   e verifica a assinatura. Só então cria ou retoma uma release **em rascunho**, com notas
+   automáticas, e anexa `argos-client-X.Y.Z.msi`, `argos-update.json` e `argos-update.json.sig`.
+4. Depois do job verde, confira os três arquivos e publique o rascunho pelo GitHub como
+   release estável/latest. Os clientes instalados procuram em `releases/latest`.
+
+Para preparar uma tag já existente ou repetir uma execução que falhou, use **Actions →
+Release → Run workflow**, escolhendo a branch `main` e informando a tag. O workflow precisa
+estar integrado à `main` para a execução manual. Uma release publicada nunca é sobrescrita;
+correções saem em outra versão. Falhas de build, validação, assinatura ou upload não publicam
+o rascunho. Essa ordem também permite habilitar releases imutáveis no repositório.
+
+O segredo `ARGOS_UPDATE_SIGNING_KEY` já cadastrado é usado somente no job de release. As
+actions desse job estão fixadas por SHA e o token recebe escrita em conteúdo só nesse job.
+O manifesto assinado protege a atualização; MSI e executáveis continuam sem certificado
+Authenticode (SPEC-015, L-04).
+
+**Estado da homologação.** A versão 0.1.1 foi compilada e uma revisão do MSI foi instalada,
+desinstalada e reinstalada neste computador, com verificações de permissões, início no
+login e reboot durante prova. O pacote regenerado com produção como padrão passou nas
+29 conferências de tabelas, mas essa revisão ainda não foi instalada. Atualização elevada
+por uma release assinada, conta independente com políticas do laboratório e medições de
+recursos continuam pendentes. A [SPEC-015, seção 12](docs/specs/015-protecao-horario-limite-e-instalador.md#12-registro-de-implementação-e-validação)
+registra o alcance e o hash de cada revisão; compilar não equivale a homologar a instalação.
+
 ## Antes de abrir um PR
 
 ```powershell
@@ -476,9 +595,13 @@ cargo test --workspace                                 # testes
 ```
 
 O CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) roda esses mesmos três comandos no
-`windows-latest` em todo PR para `develop` ou `main`, e mede a cobertura dos testes. Se algum
+`windows-latest` em todo PR para `develop` ou `main`, e mede a cobertura dos testes. Outro job,
+`MSI`, gera e confere o instalador. Se algum
 falhar, o PR não pode ser integrado. O relatório de cobertura fica no artefato `cobertura` da
 execução (aba *Actions*); o resumo aparece na própria página da execução.
+
+O job Windows também executa `python -m unittest discover -s tests/release -v`, que
+verifica a origem das releases com repositórios Git sintéticos, sem publicar artefatos.
 
 Para ver a cobertura na sua máquina (instale uma vez com `cargo install cargo-llvm-cov` e
 `rustup component add llvm-tools`):

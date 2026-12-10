@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "argos-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argos-collectors",
  "argos-common",
@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "argos-collectors"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argos-common",
  "hex",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "argos-common"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "argos-mock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argos-common",
  "axum",
@@ -96,20 +96,37 @@ dependencies = [
 
 [[package]]
 name = "argos-provoker"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "argos-rules"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argos-common",
  "base64 0.22.1",
  "p256",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "argos-update"
+version = "0.1.1"
+dependencies = [
+ "argos-common",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "p256",
+ "reqwest",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows 0.101.0",
 ]
 
 [[package]]

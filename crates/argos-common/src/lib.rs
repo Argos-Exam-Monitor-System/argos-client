@@ -5,6 +5,7 @@
 mod blacklist;
 mod integrity;
 mod protocol;
+pub mod update;
 
 pub use blacklist::{BlacklistError, BlacklistItem, Jwk, Jwks, SignedBlacklist, VerifiedBlacklist};
 pub use integrity::canonical_json;

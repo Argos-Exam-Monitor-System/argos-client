@@ -31,6 +31,9 @@ jobs:
       - name: Baixar o código
         uses: actions/checkout@v7
 
+      - name: Conferir a origem e a preparação das releases
+        run: python -m unittest discover -s tests/release -v
+
       - name: Instalar o Rust (stable) com rustfmt, clippy e llvm-tools
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -73,4 +76,50 @@ jobs:
           path: |
             target/llvm-cov/html/
             target/llvm-cov/lcov.info
+          if-no-files-found: error
+
+  msi:
+    name: MSI
+    # Gera o instalador em cada PR e confere as tabelas sem instalar (SPEC-015, CA-08,
+    # CA-11 e CA-13). A release usa o mesmo projeto (release.yml).
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v7
+
+      - name: Instalar o Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache do Cargo (dependências e target/)
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Compilar o cliente e o atualizador (release)
+        run: cargo build --release --locked -p argos-client -p argos-update
+
+      - name: Instalar o WiX Toolset 7.0.1
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 7.0.1
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      # Licença OSMF do WiX: taxa só para uso com receita (SPEC-015, L-07).
+      - name: Aceitar a licença do WiX
+        run: wix eula accept wix7
+
+      - name: Gerar o MSI
+        shell: pwsh
+        run: ./installer/build-msi.ps1 -Output target/msi/argos-client.msi
+
+      - name: Conferir as tabelas do MSI
+        shell: pwsh
+        run: ./installer/check-msi.ps1 -Msi target/msi/argos-client.msi
+
+      - name: Guardar o MSI
+        uses: actions/upload-artifact@v7
+        with:
+          name: msi
+          path: target/msi/argos-client.msi
           if-no-files-found: error

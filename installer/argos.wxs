@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Instalador do cliente ARGOS (SPEC-015, entrega 3). WiX Toolset 7.0.1.
+
+  Por máquina, instalado pelo administrador:
+    msiexec /i argos-client.msi
+  API_URL e KEYCLOAK_ISSUER opcionais trocam os endereços padrão de produção.
+  UPDATE_URL (opcional) troca o endereço do arquivo de versão, por exemplo por um espelho.
+
+  Gerado por installer/build-msi.ps1, que passa Version, ClientExe e UpdaterExe.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="ARGOS Cliente"
+           Manufacturer="ARGOS"
+           Version="$(var.Version)"
+           UpgradeCode="B3F3919C-499D-4C5C-B76E-6FA6FBD25EC3"
+           Language="1046"
+           Codepage="1252"
+           Scope="perMachine"
+           InstallerVersion="500">
+
+    <!-- Versão nova substitui a anterior; versão mais antiga não instala por cima. -->
+    <MajorUpgrade DowngradeErrorMessage="Uma versão mais nova do ARGOS já está instalada." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!--
+      Configuração de produção (P-12, P-16). Numa atualização, ninguém passa as
+      propriedades: elas vêm do registro gravado na instalação. Um valor passado na linha
+      de comando vale mais que o do registro. Sem nenhum dos dois, usa produção.
+      Os padrões são aplicados depois da busca e das substituições explícitas.
+    -->
+    <Property Id="API_URL" Secure="yes">
+      <RegistrySearch Id="ApiUrlAnterior" Root="HKLM" Key="SOFTWARE\Argos" Name="ApiBaseUrl"
+                      Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="KEYCLOAK_ISSUER" Secure="yes">
+      <RegistrySearch Id="IssuerAnterior" Root="HKLM" Key="SOFTWARE\Argos" Name="KeycloakIssuer"
+                      Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="UPDATE_URL" Secure="yes">
+      <RegistrySearch Id="UpdateUrlAnterior" Root="HKLM" Key="SOFTWARE\Argos" Name="UpdateUrl"
+                      Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="CMDLINE_API_URL" Secure="yes" />
+    <Property Id="CMDLINE_KEYCLOAK_ISSUER" Secure="yes" />
+    <Property Id="CMDLINE_UPDATE_URL" Secure="yes" />
+    <SetProperty Id="CMDLINE_API_URL" Value="[API_URL]" Before="AppSearch" Sequence="first"
+                 Condition="API_URL" />
+    <SetProperty Id="API_URL" Value="[CMDLINE_API_URL]" After="AppSearch" Sequence="first"
+                 Condition="CMDLINE_API_URL" />
+    <SetProperty Id="CMDLINE_KEYCLOAK_ISSUER" Value="[KEYCLOAK_ISSUER]" Before="AppSearch"
+                 Sequence="first" Condition="KEYCLOAK_ISSUER" />
+    <SetProperty Id="KEYCLOAK_ISSUER" Value="[CMDLINE_KEYCLOAK_ISSUER]" After="SetAPI_URL"
+                 Sequence="first" Condition="CMDLINE_KEYCLOAK_ISSUER" />
+    <SetProperty Id="CMDLINE_UPDATE_URL" Value="[UPDATE_URL]" Before="AppSearch" Sequence="first"
+                 Condition="UPDATE_URL" />
+    <SetProperty Id="UPDATE_URL" Value="[CMDLINE_UPDATE_URL]" After="SetKEYCLOAK_ISSUER" Sequence="first"
+                 Condition="CMDLINE_UPDATE_URL" />
+
+    <SetProperty Id="API_URL" Action="SetDefaultApiUrl"
+                 Value="https://argos.murlok.dev/api/v1" After="SetUPDATE_URL"
+                 Sequence="first" Condition="NOT API_URL" />
+    <SetProperty Id="KEYCLOAK_ISSUER" Action="SetDefaultKeycloakIssuer"
+                 Value="https://argos.murlok.dev/auth/realms/argos" After="SetDefaultApiUrl"
+                 Sequence="first" Condition="NOT KEYCLOAK_ISSUER" />
+
+    <!-- Os padrões e eventuais substituições precisam usar https. -->
+    <Launch Condition='Installed OR (API_URL &lt;&lt; "https://" AND KEYCLOAK_ISSUER &lt;&lt; "https://")'
+            Message="API_URL e KEYCLOAK_ISSUER precisam começar com https://. Sem parâmetros, o instalador usa o ambiente de produção do ARGOS." />
+    <Launch Condition='Installed OR NOT UPDATE_URL OR UPDATE_URL &lt;&lt; "https://"'
+            Message="UPDATE_URL precisa começar com https://." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ARGOS" />
+    </StandardDirectory>
+
+    <!-- Program Files: o usuário comum só lê e executa (CT-090). -->
+    <ComponentGroup Id="Programa" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="ClientExe" Name="argos-client.exe" Source="$(var.ClientExe)" />
+      </Component>
+      <Component>
+        <!-- O atualizador em execução não pode deixar a tarefa usando o protocolo
+             antigo até o reboot. Cada versão tem um caminho próprio. -->
+        <File Id="UpdaterExe" Name="argos-update-$(var.Version).exe" Source="$(var.UpdaterExe)" />
+      </Component>
+
+      <!-- Início no login de qualquer usuário (CT-020, RF-16). -->
+      <Component>
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+                       Name="ARGOS" Type="string" Value="&quot;[#ClientExe]&quot;" KeyPath="yes" />
+      </Component>
+
+      <!--
+        Configuração lida pelo cliente e pelo atualizador. Na desinstalação a chave sai
+        inteira, inclusive o aviso que o atualizador grava (UpdateNotInstalled).
+      -->
+      <Component>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Argos">
+          <RegistryValue Name="ApiBaseUrl" Type="string" Value="[API_URL]" KeyPath="yes" />
+          <RegistryValue Name="KeycloakIssuer" Type="string" Value="[KEYCLOAK_ISSUER]" />
+          <RegistryValue Name="Version" Type="string" Value="[ProductVersion]" />
+        </RegistryKey>
+        <RemoveRegistryKey Action="removeOnUninstall" Root="HKLM" Key="SOFTWARE\Argos" />
+      </Component>
+      <Component Condition="UPDATE_URL">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Argos" Name="UpdateUrl" Type="string"
+                       Value="[UPDATE_URL]" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+    <Feature Id="Cliente" Title="Cliente ARGOS">
+      <ComponentGroupRef Id="Programa" />
+    </Feature>
+
+    <!--
+      Tarefa \ARGOS\Atualizar e pasta C:\ProgramData\Argos (D-04, P-21, P-22). O próprio
+      atualizador registra e remove, como SYSTEM. Numa atualização, a tarefa já existe e
+      está rodando a instalação: registrar de novo não pode derrubar a atualização.
+    -->
+    <CustomAction Id="RegistrarTarefa" FileRef="UpdaterExe" ExeCommand="--instalar-tarefa"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <!-- Trocar o caminho da tarefa só depois da confirmação: se houver rollback,
+         a tarefa anterior continua apontando para o executável anterior. -->
+    <CustomAction Id="RenovarTarefa" FileRef="UpdaterExe" ExeCommand="--instalar-tarefa"
+                  Execute="commit" Impersonate="no" Return="ignore" />
+    <CustomAction Id="DesfazerTarefa" FileRef="UpdaterExe" ExeCommand="--remover"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RemoverTarefaEDados" FileRef="UpdaterExe" ExeCommand="--remover"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="DesfazerTarefa" After="InstallFiles"
+              Condition="NOT REMOVE AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="RegistrarTarefa" After="DesfazerTarefa"
+              Condition="NOT REMOVE AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="RenovarTarefa" After="InstallFiles"
+              Condition="NOT REMOVE AND WIX_UPGRADE_DETECTED" />
+      <Custom Action="RemoverTarefaEDados" Before="RemoveFiles"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
