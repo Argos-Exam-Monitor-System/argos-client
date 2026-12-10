@@ -1,46 +1,83 @@
 # Release do cliente (SPEC-015, D-04 e P-18).
-# Roda quando uma release vX.Y.Z é publicada no GitHub. Confere a tag com a versão do
-# workspace, gera o MSI, o arquivo de versão argos-update.json e a assinatura dele, e
-# anexa os três à release. Os clientes instalados procuram em releases/latest.
+# Prepara uma release em rascunho ao receber a tag vX.Y.Z, ou por execução manual.
+# Confere a origem na main e a versão, gera e valida o MSI e anexa o manifesto
+# assinado. A publicação é manual, depois do job verde (0612-deploy-release).
 #
 # A chave privada fica no segredo ARGOS_UPDATE_SIGNING_KEY; a pública, no código
 # (crates/argos-common/src/update_public_key.txt). Veja o README, "Atualização automática".
 name: Release
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag existente na main (vX.Y.Z); execute este workflow na main'
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
-  TAG: ${{ github.event.release.tag_name }}
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   publish:
-    name: MSI e arquivo de versão
+    name: Preparar MSI e release em rascunho
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 40
+    permissions:
+      contents: write
     steps:
       - name: Baixar o código da tag
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A origem é o commit real da tag (inclusive anotada), não target_commitish,
+      # que pode indicar outra branch mesmo quando a tag já existe (0612-deploy-release).
+      - name: Conferir se a tag pertence à main
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Use uma tag estável vX.Y.Z, sem sufixo."
+            exit 1
+          fi
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          release_commit=$(git rev-parse --verify --end-of-options "refs/tags/${TAG}^{commit}")
+          if [ "$release_commit" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::O checkout não corresponde ao commit da tag da release."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$release_commit" refs/remotes/origin/main; then
+            echo "::error::O commit da tag da release não pertence à main; publicação bloqueada."
+            exit 1
+          fi
 
       - name: Instalar o Rust (stable)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Conferir as proteções da release
+        run: python -m unittest discover -s tests/release -v
 
       - name: Conferir a tag com a versão do workspace
         id: version
         shell: pwsh
         run: |
-          $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $json = cargo metadata --locked --no-deps --format-version 1
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao ler a versão do workspace.' }
+          $metadata = $json | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object name -eq 'argos-client').version
           if ("v$version" -ne $env:TAG) {
             throw "A tag $env:TAG não é a versão do workspace (v$version)."
@@ -62,6 +99,7 @@ jobs:
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 7.0.1
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar o WiX.' }
           "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       # Licença OSMF do WiX: taxa só para uso com receita (SPEC-015, L-07).
@@ -90,6 +128,7 @@ jobs:
             exit 1
           fi
           work="$RUNNER_TEMP/assinatura"
+          umask 077
           mkdir -p "$work"
           key="$work/chave.pem"
           trap 'rm -f "$key"' EXIT
@@ -112,13 +151,9 @@ jobs:
           openssl dgst -sha256 -verify "$work/publica.pem" \
             -signature target/msi/argos-update.json.sig target/msi/argos-update.json
 
-      - name: Anexar à release
+      - name: Anexar os arquivos ao rascunho
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          gh release upload "$TAG" --clobber \
-            "target/msi/argos-client-$VERSION.msi" \
-            target/msi/argos-update.json \
-            target/msi/argos-update.json.sig
+        run: bash installer/prepare-release.sh

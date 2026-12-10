@@ -82,6 +82,12 @@ fn run_tray() -> Result<(), Box<dyn std::error::Error>> {
             api = api.with_evidence_base(evidence)?;
         }
         let agent = argos_client::agent::Agent::open(api, directory)?;
+        let user = argos_collectors::current_windows_user();
+        if settings.mode == argos_client::settings::Mode::Installed {
+            let lock = argos_client::settings::update_lock_path()
+                .ok_or("Não foi possível localizar a proteção da atualização do ARGOS.")?;
+            runtime.block_on(agent.configure_update_lock(&lock, user.as_deref().unwrap_or("")))?;
+        }
         app.connect_agent(
             Arc::clone(&agent),
             Arc::new(argos_collectors::WindowsSnapshot),
@@ -89,7 +95,6 @@ fn run_tray() -> Result<(), Box<dyn std::error::Error>> {
         // Prova que pode voltar depois de um reinício: o sinal para o atualizador vale
         // desde já, até este cliente fechar (SPEC-015, P-22). O monitoramento mantém o
         // próprio sinal enquanto coleta.
-        let user = argos_collectors::current_windows_user();
         if let Some(user) = user.as_deref()
             && runtime.block_on(agent.has_resumable(user))
         {

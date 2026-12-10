@@ -287,6 +287,51 @@ Divergências registradas: a exclusão de parada na issue não dispensa RNF-24; 
 | Revisão documental | Diff sem erros, 14 seções, 20 casos oficiais, links locais, hashes e vetor normativo conferidos; artefatos sem JWT/PEM | PASS; avisos de conversão LF/CRLF do Git não alteram o vetor |
 | Ajustes após revisão independente, 08/12/2026 | `422` com `errors[].field = events[i]…` separa só os eventos apontados (payload e HMAC preservados) e a fila segue; eventos pendentes de conexão anterior são enviados após novo ingresso; contexto encerrado restaurado no início não conduz a tela; heartbeat sem reter o estado durante a chamada e `409` tratado como conexão substituída; prazo vencido com sessão aberta continua consultando; pedido de ingresso abandonado libera o formulário; inventário lido por chamadas do Windows (`win_snapshot.rs`), sem `powershell.exe`, com saída igual à do script anterior na máquina de desenvolvimento. fmt, clippy, 128 testes Rust e 3 Python aprovados | PASS local. `tests/t24/run_real_api.py` reexecutado em 08/12/2026 com o código ajustado, projeto `argos-t24-90812904`: exit 0, 17 PASS e os mesmos cinco BLOCKED. O ensaio usa inventário sintético e não cobre o `422` com índices nem a leitura nativa do inventário, verificados só nos testes locais. A tabela da seção 7.6 foi ajustada em 08/12/2026, por decisão do Murilo, para separar o `422` que aponta os eventos recusados dos casos em que o lote inteiro fica suspenso |
 
+### 12.1 Correção do limite de manifestos de extensões — 10/12/2026
+
+Correção solicitada e autorizada por Murilo nesta conversa após o diagnóstico do
+`503` local no ingresso. O `package.json` do GitLens 19.7.0 tinha 1.109.043 bytes,
+acima do limite de 1 MiB do inventário. O mesmo teto no acompanhamento da T31
+também impedia reconhecer essa extensão durante a sessão.
+
+Na branch `fix/manifestos-extensoes-grandes`, o inventário e o acompanhamento usam
+o mesmo limite de 8 MiB, definido em `extensions::MANIFEST_LIMIT`. A leitura
+continua limitada a esse teto mais um byte para detectar excesso, com validação
+de JSON e preservação da restrição de caminhos do inventário. Falhas continuam
+impedindo um inventário incompleto. A versão do workspace passa a 0.1.1 para o
+MSI corrigido substituir a instalação 0.1.0, com as mesmas URLs do Registro.
+Nenhuma dependência de aplicação, contrato HTTP ou configuração de produção mudou.
+
+Foram acrescentados quatro testes sintéticos: inventário com manifesto exatamente
+no novo limite, recusa de um byte acima, recusa de JSON inválido e acompanhamento
+de uma extensão com manifesto maior que 1 MiB. Uma sonda ignorada na suíte padrão
+(`this_machine_yields_a_complete_inventory`) permite executar o inventário real
+somente por solicitação do operador, sem imprimir seus dados nem enviá-los à API.
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | PASS na versão 0.1.1 |
+| `cargo test --workspace --locked` | PASS antes da mudança de versão. A primeira repetição na 0.1.1 falhou durante o build por falta de espaço em disco, sem resultado de testes; a repetição com `CARGO_INCREMENTAL=0` e `-j 1` passou: 326 testes, zero falhas e uma sonda real ignorada por padrão |
+| `cargo test -p argos-collectors this_machine_yields_a_complete_inventory --locked -- --ignored --nocapture` | PASS nesta máquina após a correção, com o GitLens instalado; sem saída do inventário ou envio à API |
+| `cargo build --release --locked -j 1 -p argos-client -p argos-update` | PASS, executáveis otimizados 0.1.1 |
+| `installer/build-msi.ps1 -Output target/msi/argos-client-0.1.1.msi` | PASS, WiX 7.0.1 do pacote oficial NuGet executado em diretório temporário com o runtime .NET já instalado; sem instalação global de ferramentas |
+| `installer/check-msi.ps1 -Msi target/msi/argos-client-0.1.1.msi -Version 0.1.1` | PASS, 23 conferências. SHA-256 do MSI: `7530626218b9e6b357d36f4c712b7a392014316b77e8585c602f79d3ce0fb105` |
+| `objdump -p target/release/argos-client.exe` e `argos-update.exe` | Imports somente de DLLs do Windows; sem dependência de DLL do MinGW junto ao MSI |
+| `git diff --check` | PASS |
+
+A sonda local comprova a coleta; o ingresso autenticado em produção e a instalação
+do novo MSI ainda precisam de verificação humana. Os bloqueios anteriores da T24
+e as pendências da T32 permanecem registrados nas respectivas specs.
+
+Na continuação de 10/12, Murilo autorizou reaplicar esta correção na branch
+`feat/instalador-msi` ("1 faça, 2 faça"), junto da correção concorrente de CA-12.
+O stash original foi preservado. A validação conjunta passou em formatação, clippy
+e 336 testes, com uma sonda real ignorada, e gerou um novo MSI 0.1.1, com atualizador
+versionado e reserva entre prova e instalação. O pacote anterior da tabela acima
+foi substituído pelo novo artefato: hash, comandos e limitações estão na
+[SPEC-015, seção 12.11](015-protecao-horario-limite-e-instalador.md#1211-correções-autorizadas-de-ca-12-e-gitlens-10122026).
+
 ## 13. Definition of Done
 
 - [ ] Spec e decisões necessárias aprovadas; divergências compartilhadas registradas no repositório dono.

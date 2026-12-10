@@ -7,8 +7,8 @@
 | Identificador | SPEC-015 |
 | Repositório / issue | argos-client / [#15](https://github.com/Argos-Exam-Monitor-System/argos-client/issues/15) (T32) |
 | Tarefa | Cliente pronto para a prova: protegido, instalado pelo administrador, usado pelo aluno sem administrador e leve |
-| Tipo / status | feat / EM REVISÃO — entrega 1 integrada (PR #32); entrega 2 opcional (D-03); entrega 3 no PR #33 em rascunho, MSI gerado no CI e correção concorrente de CA-12 pendente; entrega 4 pendente |
-| Versão / data | 0.3 / 09/12/2026 |
+| Tipo / status | feat / EM REVISÃO — entrega 1 integrada (PR #32); entrega 2 opcional (D-03); entrega 3 no PR #33 em rascunho: instalação, desinstalação/reinstalação, permissões, início automático e reboot durante prova aprovados neste computador; JWKS corrigido e protocolo validado em produção; conta de laboratório, revisão visual da UI, atualização real, revisão humana e entrega 4 pendentes |
+| Versão / data | 0.13 / 10/12/2026 |
 | Responsável | Murilo (@murlokfs) |
 | Dependências formais | T24 (#12) e T25 (#13) integradas em `develop`; T10 (bandeja e páginas locais). No backend, já em `develop`: `POST /participations/{id}/leave` (`PT-PD-05`) e o aceite de eventos sem HMAC com `client_restarted_offline` (`015-P-02`) |
 | Entregas | Quatro, cada uma com branch e PR próprios para `develop`, mencionando a #15 (D-01). A segunda ficou opcional (D-03); a issue fecha depois da terceira e da quarta |
@@ -212,9 +212,9 @@ Se essas medidas não bastarem, a reserva é abrir o agente como SYSTEM, por um 
 
 **Conteúdo do MSI:**
 - Por máquina (`perMachine`). Uma versão nova substitui a anterior; versão mais antiga não instala por cima.
-- `C:\Program Files\ARGOS\` com `argos-client.exe` e `argos-update.exe`. O usuário comum só lê e executa (CT-090).
+- `C:\Program Files\ARGOS\` com `argos-client.exe` e `argos-update-X.Y.Z.exe` (nome versionado desde a correção autorizada em 10/12). O usuário comum só lê e executa (CT-090).
 - **Início no login:** `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` abre o `argos-client.exe` no login de qualquer usuário (CT-020, RF-16).
-- **Configuração de produção (P-12, P-16):** `HKLM\SOFTWARE\Argos`, com `ApiBaseUrl`, `KeycloakIssuer` e `Version`, a versão instalada, gravados das propriedades `API_URL` e `KEYCLOAK_ISSUER` (`msiexec /i argos.msi API_URL=... KEYCLOAK_ISSUER=...`). Sem as duas, a instalação para com uma mensagem. `UPDATE_URL` é opcional e troca o endereço do arquivo de versão, por exemplo por um espelho do laboratório.
+- **Configuração de produção (P-12, P-16):** `HKLM\SOFTWARE\Argos`, com `ApiBaseUrl`, `KeycloakIssuer` e `Version`, a versão instalada. Por solicitação explícita do Murilo em 10/12, uma instalação nova usa `https://argos.murlok.dev/api/v1` e `https://argos.murlok.dev/auth/realms/argos` sem parâmetros. `API_URL` e `KEYCLOAK_ISSUER` opcionais substituem esses valores; na manutenção/atualização, o registro existente prevalece sobre os padrões. A precedência é parâmetros explícitos, registro, produção. URLs efetivas sem HTTPS são recusadas. `UPDATE_URL` é opcional e troca o endereço do arquivo de versão, por exemplo por um espelho do laboratório.
 - **Fila (P-17):** `%LOCALAPPDATA%\Argos`, na conta de cada aluno.
 - **Atualização (D-04):** pasta `C:\ProgramData\Argos\Atualizacoes`, só para o SYSTEM e os administradores, e a tarefa agendada `\ARGOS\Atualizar`. O próprio `argos-update.exe`, chamado pelo MSI como SYSTEM, prepara a pasta e registra a tarefa (`--instalar-tarefa`); na desinstalação, apaga as duas (`--remover`) (P-26).
 - **Desinstalação (P-13, ajustada pela P-21):** remove o programa, a entrada de início, a configuração, a tarefa e `C:\ProgramData\Argos`. As filas ficam nos perfis dos alunos, que o MSI não alcança; a limpeza da entrega 1 já as esvazia depois de cada prova.
@@ -225,9 +225,9 @@ Se essas medidas não bastarem, a reserva é abrir o agente como SYSTEM, por um 
 
 **Atualização automática (D-04):**
 - **Release (P-18):**
-  - um workflow roda quando a release `vX.Y.Z` é publicada no GitHub e confere que a tag é a versão do workspace;
+  - por solicitação do Murilo em 10/12, um workflow prepara a release em rascunho no push de uma tag estável `vX.Y.Z` ou por execução manual na `main` com uma tag existente. Antes do build e do uso da chave, baixa a tag explicitamente com histórico completo, atualiza a referência da `main` e exige que o commit real da tag (inclusive anotada) corresponda ao checkout e seja ancestral da `main`. Também confere que a tag é a versão do workspace (`0612-deploy-release`);
   - ele compila, gera o MSI e o arquivo de versão `argos-update.json`, com `version`, `msi_url`, `sha256` e `size`;
-  - assina o arquivo com ECDSA P-256 e anexa o MSI, o arquivo e a assinatura (`argos-update.json.sig`) à release;
+  - assina o arquivo com ECDSA P-256 e anexa o MSI, o arquivo e a assinatura (`argos-update.json.sig`) ao rascunho. A publicação é manual depois do job aprovado; release publicada não é sobrescrita;
   - a chave privada fica num segredo do GitHub (`ARGOS_UPDATE_SIGNING_KEY`), criado pelo Murilo; a pública vai no código.
 - **Onde procurar:** `https://github.com/Argos-Exam-Monitor-System/argos-client/releases/latest/download/argos-update.json` e a assinatura ao lado, ou o `UPDATE_URL` do MSI.
 - **Conferência (P-19), igual no cliente e no atualizador:**
@@ -248,15 +248,23 @@ Se essas medidas não bastarem, a reserva é abrir o agente como SYSTEM, por um 
   1. apaga o aviso `UpdateNotInstalled` da volta anterior e confere a pasta `C:\ProgramData\Argos\Atualizacoes` (P-25);
   2. procura e confere a versão nova, como o cliente, comparando com o `Version` do registro;
   3. se alguma sessão do Windows tem o `ArgosMonitoring` aberto, não baixa nem instala;
-  4. baixa o MSI para a pasta e confere tamanho e SHA-256; confere de novo a prova em andamento, que pode ter começado durante o download;
+  4. baixa o MSI para a pasta e confere tamanho e SHA-256; reserva exclusivamente o arquivo de coordenação e confere de novo o sinal de prova. Sem a reserva, adia sem fechar clientes;
   5. fecha o `argos-client.exe` instalado em todas as sessões e roda `msiexec /i ... /qn /norestart`, sem o Restart Manager. Se outra instalação está em andamento (`1618`), tenta de novo até 3 vezes, a cada 20 s (P-27);
-  6. reabre o cliente em cada sessão com usuário em que ele não está aberto, como o usuário dela (P-27);
+  6. ainda com a reserva exclusiva, fecha os clientes que surgiram durante a instalação; libera a reserva e reabre o cliente em cada sessão com usuário em que ele não está aberto, como o usuário dela (P-27);
   7. sem instalar a versão nova, grava `UpdateNotInstalled` e tenta de novo no próximo login (P-23);
   8. registra só versões, códigos e motivos, num log na mesma pasta.
 
   Uma volta por vez na máquina, mesmo com vários logins juntos.
 
-  O próprio `argos-update.exe` está em uso durante a instalação. O Windows Installer troca esse arquivo no próximo reinício, e o código `3010` conta como sucesso. Como o atualizador compara com o `Version` do registro, que o MSI grava na hora, ele não instala de novo a mesma versão.
+  O atualizador em uso pode continuar até o fim da volta, e o código `3010` conta como sucesso. Desde a correção de 10/12, cada versão é instalada em um caminho próprio (`argos-update-X.Y.Z.exe`): a ação do MSI e a tarefa usam o executável novo imediatamente, sem executar o protocolo antigo até o reboot. Como o atualizador compara com o `Version` do registro, que o MSI grava na hora, ele não instala de novo a mesma versão.
+
+**Exclusão entre prova e instalação (correção de CA-12 autorizada em 10/12):**
+- O MSI prepara o arquivo estável `C:\ProgramData\Argos\update.lock`, sem dados, com DACL protegida: SYSTEM e Administradores têm controle; usuários autenticados têm somente leitura. Ele não é truncado, removido nem substituído nas atualizações.
+- O núcleo do cliente instalado reserva o arquivo em modo compartilhado antes da RPC de ingresso, do heartbeat que pode autorizar um contexto restaurado e da retomada sem rede. Na abertura, uma prova gravada que pode voltar já conserva essa reserva antes do login e da varredura. Desenvolvimento continua sem coordenação com o instalador.
+- Pedido pendente, prova em andamento e prazo vencido que pode ser estendido conservam a reserva. O fim definitivo confirmado pelo heartbeat ou pelo `leave` a libera. Uma falha ambígua durante ingresso/retomada conserva a reserva até reconciliação ou fechamento do cliente.
+- O atualizador precisa da reserva exclusiva antes da última consulta ao sinal legado. Mantém a reserva durante o fechamento e todas as tentativas de instalação; fecha também os clientes que surgiram nesse intervalo, libera a reserva e reabre o programa instalado.
+- Se a instalação ganha a disputa, ingresso e retomada não começam; se o cliente ganha, a instalação é adiada, sem fechar clientes. Erro ou ausência do arquivo não autorizam nenhuma das operações. A proteção independe da procura da release e da liberação por P-20/P-23.
+- A implementação usa travas de arquivo da biblioteca padrão do Rust; não acrescenta dependências. O sinal `ArgosMonitoring` continua como conferência conservadora para versões anteriores, mas somente versões que participam da reserva têm a garantia atômica. A migração de uma instalação 0.1.0 deve ser homologada sem prova ativa; o MSI corrigido instala o atualizador com nome novo.
 - Se o MSI falhar, o Windows Installer volta à versão anterior, e o cliente antigo é reaberto.
 
 **Ferramenta (P-14):**
@@ -306,7 +314,7 @@ As medições rodam numa máquina parecida com a do laboratório, pelo Murilo. O
 
   É a parte de sinalização de CT-050, CT-101, CT-102, CT-103 e CT-088. A parte "operação negada" vem do ambiente do laboratório e é conferida numa máquina configurada como a do laboratório.
 - **CA-07** (E2, opcional). Com logoff ou desligamento, não há alerta: só a desconexão, e o retorno automático no próximo login (CT-104).
-- **CA-08** (E3). O MSI instala como administrador, com `API_URL` e `KEYCLOAK_ISSUER`; o aluno usa sem administrador. O cliente abre no login (CT-020), e os arquivos da instalação não podem ser trocados por usuário comum (CT-090, NFR-33). Com o cliente instalado, uma variável de ambiente não troca a API.
+- **CA-08** (E3). O MSI instala como administrador, usando produção por padrão ou substituições HTTPS explícitas em `API_URL` e `KEYCLOAK_ISSUER`; o aluno usa sem administrador. O cliente abre no login (CT-020), e os arquivos da instalação não podem ser trocados por usuário comum (CT-090, NFR-33). Com o cliente instalado, uma variável de ambiente não troca a API.
 - **CA-09** (E3). Reinício real do computador durante a sessão: o cliente volta sozinho, sem novo código nem aprovação, e sem falso alerta de lacuna (CT-031).
 - **CA-12** (E3). Com uma release nova assinada, no login o ingresso fica bloqueado até o atualizador instalar e reabrir o cliente na versão nova. Nada é instalado com assinatura inválida, versão igual ou menor, `msi_url` sem `https`, ou MSI com tamanho ou SHA-256 diferente. Com prova em andamento, não instala.
 - **CA-13** (E3). A desinstalação remove o programa, a entrada de início, a configuração, a tarefa e `C:\ProgramData\Argos`.
@@ -385,7 +393,7 @@ Ao fim de cada entrega, as decisões que afetam outros repositórios vão para `
 | P-15 | Medição | Contadores do Windows por PowerShell, a cada 5 s, os dois processos somados. LOAD-006 com 10 min sem e 10 min com o cliente | Ferramenta externa de perfil |
 | P-16 | Modo instalado | Com `HKLM\SOFTWARE\Argos` presente, o cliente lê só o registro e ignora as variáveis de ambiente, que o aluno poderia criar para apontar o cliente para uma API falsa | As variáveis valem sempre, por cima do registro |
 | P-17 | Fila sem o serviço | `%LOCALAPPDATA%\Argos`, no perfil de cada aluno, que outro aluno do mesmo PC não abre | `C:\ProgramData\Argos` com uma pasta por aluno: um aluno pode criar antes a pasta de outro, com permissão aberta, e ler a fila dele |
-| P-18 | Release e assinatura | Workflow na release publicada; arquivo de versão assinado com ECDSA P-256, com a crate `p256` que o cliente já usa na blacklist; chave privada num segredo do GitHub | Assinatura Authenticode do MSI, que exige certificado (L-04) |
+| P-18 | Release e assinatura | Workflow prepara rascunho no push de tag ou execução manual; publicação humana depois de anexar os artefatos (ajuste solicitado pelo Murilo em 10/12, seção 12.22). Arquivo de versão assinado com ECDSA P-256, com a crate `p256` que o cliente já usa na blacklist; chave privada num segredo do GitHub | Assinatura Authenticode do MSI, que exige certificado (L-04) |
 | P-19 | Conferência da atualização | Assinatura, versão maior que a instalada, `https`, tamanho e SHA-256, no cliente e no atualizador | — |
 | P-20 | Falha ao procurar atualização | Libera o ingresso: uma falha do GitHub ou da rede não pode impedir uma prova. O atualizador tenta de novo no próximo login | Bloquear o ingresso até conseguir procurar |
 | P-21 | Desinstalação sem o serviço | Remove o programa, a entrada de início, a configuração, a tarefa e `C:\ProgramData\Argos`. As filas dos perfis ficam, já esvaziadas pela limpeza depois de cada prova | — |
@@ -394,7 +402,7 @@ Ao fim de cada entrega, as decisões que afetam outros repositórios vão para `
 | P-24 | Prova que pode voltar depois de reinício | O cliente mantém o `ArgosMonitoring` desde a abertura quando há prova deste usuário do Windows que pode voltar (as condições de 7.1, com ou sem rede), até fechar. Num reinício com rede, o aluno ainda precisa entrar de novo, e sem isso o atualizador poderia instalar nesse intervalo | Sinal só durante a coleta |
 | P-25 | Pasta de atualização | O SYSTEM grava numa pasta dentro de `C:\ProgramData`, onde um usuário comum cria pastas. A pasta nasce com permissão protegida, só SYSTEM e Administradores. Em cada volta, o atualizador abre a pasta sem seguir atalhos, confere que é uma pasta de verdade, com dono SYSTEM ou Administradores, e grava de novo a permissão. Se não conferir, nada é baixado; na primeira instalação, o MSI falha | Confiar na permissão gravada pelo MSI: um aluno que criasse a pasta antes, ou um atalho no lugar dela, trocaria o MSI entre a conferência e a instalação, que roda como SYSTEM |
 | P-26 | Registro da tarefa | O atualizador registra a tarefa pelo `schtasks /Create /XML`: logon de qualquer usuário, SYSTEM, roda também na bateria, não abre uma segunda volta enquanto a primeira roda e para em 1 h. Numa atualização, registrar de novo não derruba a instalação | `schtasks /SC ONLOGON` direto no MSI, que não roda na bateria |
-| P-27 | Instalação | `msiexec` sem o Restart Manager (`MSIRESTARTMANAGERCONTROL=Disable`), porque os clientes já foram fechados e o atualizador em uso é trocado no reinício (`3010`). Até 3 tentativas com `1618`. Depois, o cliente é aberto em cada sessão com usuário em que não está aberto, e não só onde foi fechado | Restart Manager, que poderia tentar fechar o próprio atualizador |
+| P-27 | Instalação | `msiexec` sem o Restart Manager (`MSIRESTARTMANAGERCONTROL=Disable`), até 3 tentativas com `1618`, e reabertura em cada sessão com usuário. Na correção autorizada de 10/12, a reserva exclusiva cobre todo esse trecho; o atualizador usa caminho versionado e a tarefa só é renovada no commit do MSI, preservando a anterior em caso de rollback | Restart Manager, que poderia tentar fechar o próprio atualizador |
 
 ### Divergências registradas
 
@@ -446,7 +454,7 @@ Ao fim de cada entrega, as decisões que afetam outros repositórios vão para `
 - **L-11.** Um aluno pode criar o objeto `ArgosMonitoring` na própria sessão. O atualizador adia a instalação, grava o aviso, e o cliente libera o ingresso (P-23): o aluno segue com a versão antiga até um login sem o objeto.
 - **L-12.** Numa rede em que só as contas dos usuários passam pelo proxy, o SYSTEM pode não alcançar o GitHub. O ingresso é liberado pelo aviso, mas a atualização não acontece. Nesse caso, use um espelho na rede do laboratório (`UPDATE_URL`).
 - **L-13.** Uma `C:\ProgramData\Argos` criada por outra conta antes da instalação faz a instalação falhar, e uma criada depois desliga a atualização (P-25), até o administrador apagar a pasta.
-- **L-14.** Depois de instalar, o `argos-update.exe` antigo segue no lugar até o próximo reinício (`3010`). O cliente já é o novo.
+- **L-14.** Um atualizador antigo em execução pode deixar sua remoção pendente para o próximo reinício (`3010`). Desde a correção de 10/12, a tarefa já aponta para o arquivo versionado novo e não depende dessa remoção. Instalações 0.1.0 não participam da reserva atômica e precisam da migração sem prova ativa.
 - **L-15.** A desinstalação apaga a tarefa, mas a pasta vazia `\ARGOS` fica no Agendador de Tarefas.
 
 ## 12. Registro de implementação e validação
@@ -527,7 +535,7 @@ Branch `feat/instalador-msi`, a partir do `develop` afbc122, que integra a entre
   - versão `X.Y.Z`;
   - conferência do arquivo de versão: assinatura DER, versão, `https`, SHA-256 e tamanho;
   - nomes do registro e do sinal de prova, iguais para o cliente e o atualizador;
-  - chave pública em `update_public_key.txt`, hoje `SEM-CHAVE` (L-10).
+  - chave pública em `update_public_key.txt`, inicialmente `SEM-CHAVE` e provisionada em 10/12 conforme 12.13.
 - **Cliente:**
   - `settings.rs`: modo instalado, pelo registro, e de desenvolvimento, pelo ambiente, com a fila em `%LOCALAPPDATA%\Argos` (P-16, P-17);
   - `update.rs`: procura no login e trava do ingresso, com o aviso do atualizador e o limite de 10 minutos (P-20, P-23);
@@ -560,7 +568,9 @@ Branch `feat/instalador-msi`, a partir do `develop` afbc122, que integra a entre
 
 ### 12.8 Falta verificar na entrega 3, com o Murilo
 
-- Criar a chave de assinatura e o segredo, como no README, e fazer commit da chave pública.
+Registro histórico da primeira implementação; o estado consolidado está em 12.22.
+
+- O segredo já foi cadastrado pelo Murilo e confirmado por nome (12.14); falta submeter a pública à revisão no PR e validar a assinatura na execução remota de release.
 - Na máquina de teste, com o MSI:
   - instalação com e sem `API_URL` e `KEYCLOAK_ISSUER` (CA-08);
   - login de uma conta comum: o cliente abre (CT-020); a conta não troca arquivos em `Program Files\ARGOS` (CT-090); uma variável `ARGOS_API_BASE_URL` não troca a API;
@@ -579,6 +589,623 @@ Branch `feat/instalador-msi`, a partir do `develop` afbc122, que integra a entre
 - Comentários do sinal de prova e do mutex global corrigidos para descrever as permissões e a liberação do ingresso de P-23/L-11.
 - Pendência para revisão humana: `argos-infra/docs/project/decisoes.md` em e7e9dd2 ainda não registra D-03/D-04 nem seus reflexos em `PT-PD-06` e `0312-MSI`. O PR do client deve destacar essa divergência; a atualização da fonte comum exige PR próprio no argos-infra, com revisão do Murilo. Não se considera essa pendência resolvida pela spec local.
 - **Falha encontrada na revisão de CA-12:** `flow::attempt` consulta `exam_in_progress()` e depois chama `close_clients()` sem sincronizar com o início do monitoramento. O cliente publica `ArgosMonitoring` na varredura de `monitor::run`, e o ingresso pode ser liberado por P-20/P-23. Se uma prova começar entre a consulta e o fechamento, o atualizador pode encerrar esse cliente. Os testes atuais cobrem a prova existente antes e depois do download, mas não esse intervalo. Correção e teste de concorrência pendentes; CA-12 não está atendido e o PR não deve ser integrado até resolver esse ponto. A garantia RN-F permanece obrigatória.
+
+### 12.10 Retomada e revisão do PR #33 (10/12/2026)
+
+Revisão solicitada pelo Murilo para reconstruir o contexto, retomar a branch do
+draft e verificar o que falta. A branch `feat/instalador-msi` foi retomada no
+commit `39a20f7cf79e7922a317f50d4f021aacb2463325`, igual ao head remoto do PR.
+Após `git fetch origin`, a base continua `origin/develop` afbc122, sem divergência
+na base. Os checks remotos `Windows` e `MSI` desse head estão aprovados; não há
+review nem comentário de revisão no GitHub.
+
+As cinco alterações locais da correção de manifestos grandes e da versão 0.1.1
+foram preservadas, sem commit, no stash identificado por
+`preservar correcao GitLens 0.1.1 antes da revisao PR33 em 2026-12-10`, criado na
+branch `fix/manifestos-extensoes-grandes`. O ZIP local de logos e as alterações
+de infraestrutura foram preservados. O PR revisado continua na versão 0.1.0,
+com os limites de 1 MiB em `extensions.rs` e `inventory.rs`: a correção do erro de
+ingresso com manifestos grandes ainda não faz parte dele.
+
+| Verificação no head do PR | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings` | PASS |
+| `cargo test --workspace --locked -j 1` | PASS, 322 testes, zero falhas; `CARGO_INCREMENTAL=0` nas verificações Cargo |
+| Parser PowerShell de `installer/*.ps1` e leitura do WiX como XML | PASS |
+| `installer/check-msi.ps1 -Msi target/ci-msi/argos-client.msi -Version 0.1.0` | PASS, 23 conferências, sem instalar; SHA-256 igual ao registrado em 12.9 |
+| Sonda sintética da corrida de CA-12 | REPRODUZIDO no fluxo real: duas consultas sem prova; outra thread inicia a prova após a última leitura; `close_clients()` observa a prova iniciada e `install()` ainda é chamado |
+| `git diff --check` | PASS |
+
+A sonda está em `target/pr33-review/reproduce-race.rs`, fora do versionamento.
+Foi compilada com `rustc` e as bibliotecas do build desta revisão, usando o
+arquivo de argumentos `target/pr33-review/rustc-args.txt`, e executada como
+`target/pr33-review/reproduce-race.exe` (exit 0 ao confirmar o defeito).
+Somente a origem e a máquina são simuladas: a função executada é
+`argos_update::flow::update` do head revisado. Não houve execução de instalador,
+encerramento de processos reais, coleta de inventário por essa sonda ou alteração
+de configuração do Windows. Ela não substitui o teste de regressão versionado
+que deve acompanhar a correção.
+
+Pendências, na ordem proposta para retomar a implementação:
+
+1. **Aprovação e fonte comum:** as propostas P-16 a P-27 continuam explicitamente
+   aguardando revisão nos metadados desta spec. A cópia local de
+   `argos-infra/docs/project/decisoes.md` foi conferida com o blob de `develop`
+   no GitHub (iguais). D-03/D-04 ainda não foram incorporadas à fonte comum,
+   que exige serviço e fila fora da conta do aluno. Preparar o alinhamento em PR
+   próprio de infraestrutura, com revisão do Murilo, antes de considerar essa
+   divergência resolvida. Esta rodada registra a revisão; não aprova propostas
+   nem implementa mudanças de comportamento.
+2. **CA-12 / RN-F:** sincronizar ingresso e retomada com o trecho de fechamento e
+   instalação. A decisão de instalar deve permanecer protegida até o fim dessa
+   operação, abrangendo todas as sessões; acrescentar teste de concorrência para
+   os dois lados vencerem a disputa e para retomada após reinício. Repetir a
+   consulta do sinal, isoladamente, não elimina a corrida reproduzida.
+3. **Release / `0612-deploy-release`:** o workflow `release.yml` reage a qualquer
+   release publicada e só confere a tag contra a versão do workspace. Não
+   verifica se o commit da tag pertence à `main`, exigência da fonte comum.
+   Acrescentar essa verificação antes de usar o segredo ou publicar os artefatos.
+4. **Correção do GitLens:** revisar e entregar separadamente o trabalho
+   preservado; validar o MSI com essa correção antes da homologação do ingresso.
+5. **Homologação e operação:** continuam pendentes a chave pública de atualização
+   (ainda `SEM-CHAVE`), o segredo de assinatura e os ensaios de instalação,
+   permissões, login comum, reboot, atualização e desinstalação de 12.8. LOAD-005
+   e LOAD-006 continuam na entrega 4. Testes automáticos e conferência das tabelas
+   não comprovam esses ensaios.
+
+O PR permanece em rascunho. Nenhum requisito ou critério foi flexibilizado, e
+nenhum commit, push, comentário externo ou mudança no PR foi feito nesta rodada.
+
+### 12.11 Correções autorizadas de CA-12 e GitLens (10/12/2026)
+
+Após a revisão de 12.10 e a enumeração das pendências, Murilo autorizou
+explicitamente os itens 1 (corrigir a concorrência) e 2 (incluir a correção do
+GitLens), respondendo **"1 faça, 2 faça"**. A autorização desta rodada cobre essas
+duas correções e seus testes; não aprova em bloco P-16 a P-27, não resolve as
+divergências em `docs/project` e não autoriza publicação ou instalação nesta máquina.
+
+Plano executado: reaplicar o stash sem removê-lo; acrescentar a reserva compartilhada
+no núcleo e exclusiva no atualizador; preservar o mesmo arquivo e suas permissões
+nas atualizações; dar ao atualizador novo um caminho versionado; testar os dois
+resultados da disputa, retomada, encerramento e regressões; gerar e conferir o pacote.
+
+As correções estão locais na branch `feat/instalador-msi`, versão 0.1.1. O stash
+original permanece preservado. A correção do GitLens e seus quatro testes sintéticos
+estão descritos na SPEC-012, seção 12.1. A concorrência tem testes com a trava real
+do sistema operacional: cliente que reserva durante download, ingresso concorrente
+entre última consulta e fechamento, instalação com `1618` e falha, liberação antes
+da reabertura, arquivo ausente, vários clientes e processos separados. Os testes do
+agente cobrem pedido pendente, ingresso bloqueado pela instalação, retomada online
+antes do heartbeat, retomada sem rede, reserva antes do login e prazo estendível.
+
+| Verificação desta rodada, versão 0.1.1 | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings` | PASS; conferência adicional do atualizador após a revisão das proteções do arquivo também PASS |
+| `cargo test --workspace --locked -j 1` | PASS, 336 testes, zero falhas e uma sonda real ignorada; dez testes novos de coordenação, além dos quatro testes sintéticos reaplicados para o GitLens. Saída local em `target/pr33-review/validation-tests.txt` |
+| `cargo clippy -p argos-update --all-targets --locked -j 1 -- -D warnings` e `cargo test -p argos-update --locked -j 1` | PASS após a revisão final das proteções do arquivo, 19 testes do atualizador; saída em `target/pr33-review/validation-updater.txt` |
+| `cargo build --release --locked -j 1 -p argos-client -p argos-update` | PASS; `CARGO_INCREMENTAL=0` nas verificações Cargo desta rodada |
+| `installer/build-msi.ps1 -Version 0.1.1 -Output target/msi/argos-client-0.1.1.msi` | PASS, WiX 7.0.1 já disponível no diretório temporário, executado com o runtime .NET existente; sem instalação global de ferramentas |
+| `installer/check-msi.ps1 -Msi target/msi/argos-client-0.1.1.msi -Version 0.1.1` | PASS, 23 conferências, incluindo o arquivo `argos-update-0.1.1.exe` e a renovação da tarefa como ação de commit. MSI com 5.951.488 bytes; SHA-256 `cbda185031d587dfbe5d8010e01ad5ea265009b43442cf1e7e73e026ddfe9725` |
+| Parser dos PowerShell, XML do WiX, `git diff --check` e dependências de `argos-rules` | PASS; nenhuma dependência do Windows no classificador e nenhuma nova dependência da aplicação |
+
+A proteção do arquivo recusa diretório, reparse point, hard link, conteúdo não vazio
+e dono diferente de SYSTEM/Administradores antes de conceder leitura aos usuários.
+O mesmo arquivo é aberto sem truncar ou substituir durante instalação/atualização.
+A renovação da tarefa só ocorre na confirmação do MSI, para que um rollback preserve
+a tarefa anterior. Esses pontos foram conferidos no código e nas tabelas do pacote;
+ACL, tarefa como SYSTEM e rollback real ainda precisam da homologação de 12.8.
+
+Permanecem pendentes os itens 3 a 6 da lista apresentada ao Murilo: verificação da `main` na release, assinatura,
+homologação e alinhamento documental. A correção de CA-12 nos testes locais não
+substitui a homologação real do MSI, de várias sessões do Windows e da migração 0.1.0.
+
+### 12.12 Origem da release na main (10/12/2026)
+
+Murilo autorizou o item 3 da lista de pendências, após a explicação da sua finalidade,
+com **"faça 3"**. O escopo desta rodada é conferir a origem da release; as propostas
+restantes, a configuração da assinatura e a homologação continuam pendentes.
+
+Plano executado e comportamento em `.github/workflows/release.yml`:
+
+- checkout explícito de `refs/tags/<tag>`, com `fetch-depth: 0`;
+- atualização de `refs/remotes/origin/main` a partir de `refs/heads/main` do remoto;
+- resolução da tag para commit, inclusive para tag anotada, e igualdade com o `HEAD`;
+- `git merge-base --is-ancestor` exige que esse commit faça parte da história da
+  `main`. Um commit anterior já integrado é válido; um commit de branch divergente
+  é recusado. O campo `target_commitish` da release não substitui essa prova;
+- falha de fetch, referência ausente ou qualquer uma das conferências interrompe o
+  job antes de instalar Rust, compilar, gerar MSI, acessar a chave privada ou enviar
+  artefatos. A conferência de versão do workspace já existente foi preservada.
+
+`tests/release/test_main_guard.py` executa o próprio bloco Bash do workflow em
+repositórios temporários isolados. Usa apenas a biblioteca padrão do Python e o
+Git/Bash já disponíveis. O job Windows do CI executa essa suíte em cada PR.
+
+| Verificação | Resultado |
+| --- | --- |
+| `python -m unittest discover -s tests/release -v` | PASS, seis testes: tag simples na ponta da main; tag anotada em commit anterior da main; recusa de branch divergente; recusa de checkout diferente da tag; main ausente no remoto; ordem da guarda antes do build e da assinatura |
+| YAML dos workflows e `bash -n` do bloco executado | PASS |
+| `git diff --check` | PASS |
+
+Não foi necessário repetir a suíte Rust nem gerar outro MSI: esta rodada muda os
+workflows, os testes da guarda e sua documentação. Os resultados e o MSI de 12.11
+permanecem válidos para o código da aplicação. A execução no GitHub fica para o CI
+após revisão e publicação das alterações; nenhum workflow remoto, segredo ou release
+foi alterado ou disparado nesta rodada. As mudanças continuam locais, sem commit/push.
+
+### 12.13 Provisionamento da chave pública e entrega da privada (10/12/2026)
+
+Murilo autorizou gerar o par e incluir a pública no código, pedindo que a privada
+fosse entregue a ele para cadastrar pessoalmente o segredo do GitHub. A autorização
+não inclui gravar o segredo no GitHub ou publicar uma release.
+
+Plano executado: gerar uma chave ECDSA P-256 com o gerador criptográfico do sistema;
+salvar a privada em PEM PKCS#8 fora do repositório, numa pasta com herança de ACL
+desligada e acesso só para o usuário atual e SYSTEM; exportar os 65 bytes SEC1 da
+pública em Base64 para `argos-common/src/update_public_key.txt`; conferir o par e a
+compatibilidade OpenSSL/Rust; repetir os testes e gerar um MSI com a pública nova.
+
+A privada e seu caminho não são versionados, e nenhum valor privado foi mostrado
+em log ou conversa. O PEM permanece na pasta protegida para entrega ao Murilo. Não
+foi criado nem alterado nenhum segredo remoto. Identificação pública do par:
+
+- algoritmo: ECDSA P-256;
+- SHA-256 do SubjectPublicKeyInfo DER da pública:
+  `9dbf0cfc90616be981ef8d837ecd79cb24baa959f7d97cf08027c9b167fdf209`.
+
+A conferência local derivou a pública pelo OpenSSL com o mesmo formato usado no
+workflow e confirmou igualdade com o arquivo do código. Um manifesto sintético foi
+assinado em memória pelo OpenSSL; o verificador Rust real, compilado com a pública
+nova, aceitou esse manifesto e recusou manifesto e assinatura alterados. A sonda
+está em `target/pr33-review/verify-release-key.rs`; o PEM não é recebido pela sonda
+Rust e nenhuma assinatura de teste foi persistida.
+
+| Verificação | Resultado |
+| --- | --- |
+| Par P-256, exportação SEC1/Base64 e derivação pelo OpenSSL como no workflow | PASS; a pública corresponde ao PEM privado e ao fingerprint registrado acima |
+| ACL da pasta e do PEM fora do repositório | PASS; herança da pasta desligada, acesso permitido somente ao usuário atual e SYSTEM |
+| Sonda Rust com assinatura OpenSSL e a pública real embutida | PASS; aceita manifesto válido, recusa manifesto alterado e assinatura alterada; assinaturas sintéticas transitam só em memória |
+| `cargo fmt --all -- --check` | PASS |
+| `cargo test --workspace --locked -j 1` | PASS, 336 testes, zero falhas e uma sonda real ignorada. Log em `target/pr33-review/validation-signing-key-tests.txt` |
+| `cargo build --release --locked -j 1 -p argos-client -p argos-update` | PASS, com `CARGO_INCREMENTAL=0`; a pública nova foi conferida nos dois executáveis de release |
+| Geração e `installer/check-msi.ps1 -Msi target/msi/argos-client-0.1.1.msi -Version 0.1.1` | PASS, WiX 7.0.1 local, 23 conferências. MSI com 5.951.488 bytes; SHA-256 `8f422f6117c822fbae7e0e505d22a397b76b63912419cb9c219d3e0bbfcd13cc` |
+| `git diff --check` | PASS |
+
+O segredo `ARGOS_UPDATE_SIGNING_KEY`, a revisão/publicação da alteração da pública
+e a primeira release assinada permanecem pendentes. O pacote anterior de 12.11,
+que ainda continha `SEM-CHAVE`, foi substituído pelo MSI desta rodada com a pública
+nova. Não houve instalação, publicação, commit ou push; a homologação continua
+necessária antes de considerar a entrega concluída.
+
+### 12.14 Cadastro confirmado e início da homologação local (10/12/2026)
+
+O segredo de repositório `ARGOS_UPDATE_SIGNING_KEY` foi confirmado pela API do
+GitHub: cadastro em `2026-12-10T18:03:41Z`. A consulta retorna só metadados, nunca o
+valor; a correspondência com a pública será comprovada pelo workflow. Após a
+seleção do editor ter incluído a privada no contexto da conversa, Murilo decidiu
+explicitamente manter este par e continuar. Nenhuma rotação foi realizada e o
+valor privado não é repetido nesta documentação.
+
+Murilo escolheu **este computador** para a homologação, informou
+`https://argos.murlok.dev` e autorizou encerrar o processo antigo, declarando que
+não havia prova ativa. Pelos caminhos de `INF-I2`/identidade, a configuração é:
+
+- API: `https://argos.murlok.dev/api/v1`;
+- emissor: `https://argos.murlok.dev/auth/realms/argos`.
+
+Pré-verificações: TLS e documento OIDC acessíveis, `issuer` exatamente igual ao
+esperado; API responde `401` sem credencial. O pacote conserva o hash de 12.13.
+Não há registro HKLM da instalação nem pastas/tarefa ARGOS detectadas, mas um
+cliente antigo desinstalado ainda aparece como processo; o sinal de prova estava
+ausente. A sessão do agente não tem token elevado.
+
+O roteiro `tests/t32/homologar-msi.ps1` está preparado para:
+
+1. exigir administrador e recusar clientes abertos e recursos de instalação
+   anteriores, preservando dados existentes;
+2. conferir o hash do MSI e testar a recusa da instalação sem URLs;
+3. instalar com as URLs acima e `/norestart`;
+4. conferir binários por hash, configuração, início no login, arquivo de
+   coordenação/DACL e tarefa SYSTEM com o executável versionado;
+5. em fase separada, somente com baseline fresco aprovado pelo próprio roteiro,
+   conferir desinstalação e reinstalar, preservando as filas dos perfis.
+
+O roteiro não faz login, não inicia prova, não reinicia, não desliga políticas do
+Windows e não encerra processos. Os relatórios JSON guardam códigos e verificações,
+sem credenciais ou inventário do usuário.
+
+| Verificação | Resultado |
+| --- | --- |
+| Parser PowerShell de `homologar-msi.ps1` | PASS |
+| Execução negativa com token não elevado | PASS: interrompe no primeiro check, `token_elevado`, antes de chamar o MSI. Evidência em `target/pr33-review/msi-homologacao/not-elevated.json` |
+| Instalação, desinstalação e demais verificações elevadas | NÃO EXECUTADAS: a revisão automática de aprovação rejeitou o bloco de encerramento do cliente antigo e lançamento com `RunAs`, com motivo `blocked by policy`; o bloco não iniciou |
+| Login, prova com dados sintéticos, conta comum, reboot/logoff e atualização real | PENDENTES; o controle de interface não está disponível nesta conversa e a etapa elevada depende do operador |
+
+Para iniciar a fase elevada, o operador deve fechar o cliente antigo pela bandeja,
+abrir um PowerShell como administrador e executar, na raiz do `argos-client`:
+
+```powershell
+.\tests\t32\homologar-msi.ps1 -Phase Install `
+  -Msi .\target\msi\argos-client-0.1.1.msi `
+  -Output .\target\pr33-review\msi-homologacao\install.json `
+  -ApiUrl https://argos.murlok.dev/api/v1 `
+  -KeycloakIssuer https://argos.murlok.dev/auth/realms/argos
+```
+
+O resultado `install.json` permite continuar as verificações sem repetir a
+instalação. Não se considera CA-08/09/12/13 aprovado antes das respectivas evidências.
+
+A primeira tentativa manual também parou em `token_elevado: false`, antes de
+qualquer chamada ao MSI; o resultado está em `install.json`. O roteiro passou a
+mostrar esse motivo no terminal. Para evitar erros de cópia nas URLs, foi preparado
+o arquivo local `target/pr33-review/msi-homologacao/instalar.ps1`, com os mesmos
+parâmetros já preenchidos e sem solicitação automática de elevação. Ele deve ser
+executado num PowerShell aberto como administrador.
+
+Para a pendência documental, foi preparada a minuta local
+`target/pr33-review/decisoes-t32-proposta.patch`, limitada a D-03/D-04 e às
+condições que elas impõem sobre `PT-PD-06`, `0312-MSI`, D-02 e P-07. A aplicação
+foi conferida somente com `git apply --check`; nenhum arquivo de `docs/project`
+foi alterado. A minuta precisa de PR próprio no argos-infra e revisão do Murilo.
+As propostas P-16 a P-27 continuam aguardando aprovação explícita; a minuta não
+transforma essas propostas em decisões nem resolve a divergência por conta própria.
+
+### 12.15 Instalação e verificações sem elevação (10/12/2026)
+
+Murilo executou o roteiro num PowerShell como administrador e informou o resultado
+`Homologacao passed`. O agente conferiu `install.json` e os artefatos instalados.
+O MSI sem URLs foi recusado com `1603`, sem criar a configuração; a instalação com
+as URLs de 12.14 terminou com `0`, sem reboot. As 23 verificações passaram, incluindo
+hashes dos executáveis, início no login, DACL da coordenação e tarefa como SYSTEM
+apontando para `argos-update-0.1.1.exe`. A instalação partiu de baseline sem pastas, tarefa ou registro anteriores.
+
+Depois, o agente executou `tests/t32/verificar-usuario.ps1` com token sem elevação.
+O script não escreve em binários nem valores do registro; solicita acesso de
+escrita sem gravar e tenta criar somente um arquivo vazio com nome sintético,
+removendo-o caso a criação seja indevidamente permitida. Todos os testes de escrita
+foram recusados. A coordenação permaneceu legível pelo usuário.
+
+Uma sonda compilada com a biblioteca real do cliente executou `WindowsSource`
+contra o registro instalado, com variáveis de ambiente sintéticas apontando para
+endereços e pasta diferentes. O modo instalado manteve API, emissor, origem de
+atualização e pasta do perfil corretos; a reserva compartilhada da coordenação
+funcionou com handle aberto somente para leitura. A sonda não abre a fila nem
+consulta inventário. Ela exigiu informar ao linker o diretório nativo `winapi`
+já existente no cache; nenhum pacote da aplicação foi instalado ou alterado.
+
+Antes de iniciar o cliente instalado, a pré-verificação leu somente a contagem de
+contextos potencialmente retomáveis no banco local, em modo read-only: zero.
+Nenhum evento, usuário, token ou conteúdo do inventário foi extraído. O cliente
+foi iniciado sem elevação, permaneceu aberto, escutando só em `127.0.0.1`; uma
+requisição local sem cookie recebeu `403`, e o sinal de monitoramento estava
+ausente. Não houve login nem ingresso em prova. A visualização da bandeja e das
+páginas continua dependendo do operador, pois não há controle de interface aqui.
+
+| Verificação | Resultado / evidência local |
+| --- | --- |
+| Instalação administrativa, propriedades obrigatórias e estrutura instalada | PASS, 23 verificações; `target/pr33-review/msi-homologacao/install.json` |
+| Escrita recusada nos executáveis, pasta do programa, configuração HKLM e coordenação | PASS, nove verificações sob token sem elevação; `usuario.json` na mesma pasta |
+| Modo instalado contra ambiente sintético e trava compartilhada com leitura apenas | PASS; `settings.json` e `verify-installed-settings.rs` na mesma pasta |
+| Processo do cliente sem elevação, servidor só em loopback, recusa de acesso sem cookie, ausência do sinal de prova | PASS; `startup.json` na mesma pasta |
+| Login automático após logon, conta de laboratório independente, UI, reboot/logoff, atualização e desinstalação/reinstalação | PENDENTES; não foram inferidos a partir dos testes acima |
+| JWKS público da API (`API-Q-07`) | BLOCKED: `https://argos.murlok.dev/.well-known/jwks.json` respondeu `200 text/html`, sem JSON de chaves; os caminhos alternativos `/api/v1/.well-known/jwks.json` e `/api/.well-known/jwks.json` responderam `401`. Evidência em `jwks.json` |
+
+O retorno HTML viola o contrato de identidade, que fixa o JWKS da API em
+`/.well-known/jwks.json`. O template Nginx local também não tem uma rota específica
+para esse caminho, que acaba na rota da dashboard; isso é uma hipótese de causa
+coerente com o observado, não uma inspeção da configuração efetivamente publicada.
+Foi preparada a minuta `target/pr33-review/jwks-nginx-proposta.patch`: rota exata
+para a API e classificação correta no log. `git apply --check` passou, sem aplicar
+a minuta, alterar o servidor ou trocar o contrato/caminho do cliente para contornar
+a falha. A correção e validação da infraestrutura publicada precedem a conclusão
+da homologação de chaves, blacklist, retomada e evidências.
+
+O cliente ficou aberto, sem prova. A fase `UninstallReinstall` continua disponível
+para o operador e exige que o cliente esteja fechado e o baseline fresco aprovado
+em `install.json`; ela ainda não foi executada. Os testes deste ambiente usam um
+token sem elevação do usuário atual, não substituem o ensaio numa conta independente
+com as políticas do laboratório. CA-08/09/12/13 e a entrega 3 não são declarados
+integralmente concluídos. Nenhum commit, push ou publicação foi realizado.
+
+### 12.16 JWKS corrigido e protocolo sintético em produção (10/12/2026)
+
+O [PR argos-infra#85](https://github.com/Argos-Exam-Monitor-System/argos-infra/pull/85)
+foi criado separadamente, integrado e publicado pelo Murilo. Depois da recriação
+do Nginx, o agente confirmou `200 application/json` no JWKS público, com uma chave
+EC P-256 e `kid`, sem parâmetros privados. A API sem token manteve `401`; a rota
+interna e métricas mantiveram `404`. Evidência: `target/pr33-review/msi-homologacao/jwks-after-infra85.json`.
+O bloqueio de 12.15 está resolvido, sem mudar o endereço consumido pelo cliente.
+
+Murilo confirmou contas e sessão de teste e forneceu credenciais para a homologação.
+O login local do professor passou; o participante não usa o formulário local e
+Murilo esclareceu que entra pelo SUAP. O roteiro foi ajustado para abrir o navegador
+com Authorization Code/PKCE e `kc_idp_hint=suap`, receber o retorno apenas em
+`127.0.0.1` e conferir papel, client, emissor e a conta de participante esperada.
+O login pelo SUAP passou; a senha do SUAP não é usada pelo roteiro.
+
+Foi acrescentado `tests/t32/homologar-protocolo.py`, com instruções no README da
+pasta. O ensaio usa o núcleo Rust de 0.1.1, compilado no `protocol_probe`, com
+inventário vazio, identificadores de máquina inventados e JPEG desenhado pelo
+adaptador. A configuração opcional `update_lock` do exemplo permite usar a
+coordenação instalada, com uma fila sintética separada do perfil real. Nenhuma
+tela ou inventário do operador foi coletado. Um proxy em loopback simula a queda
+somente para o adaptador e valida TLS ao encaminhar ao domínio autorizado;
+a rede do computador e dos demais processos não é alterada.
+
+O roteiro antigo tratava `/presets` como uma lista; o OpenAPI atual do backend
+define `PagePreset`. Essa leitura foi corrigida no novo roteiro para `items`,
+consultando somente presets de sistema. As tentativas anteriores pararam antes
+de criar a sessão. Na execução válida foi criada uma sessão sintética própria,
+encerrada ao final, sem modificar sessões preexistentes.
+
+| Verificação | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check`, build de release do exemplo com `--locked -j 1` e `cargo clippy -p argos-client --example protocol_probe --locked -j 1 -- -D warnings` | PASS, adaptador recompilado com o código atual de 0.1.1 |
+| `python tests/t32/homologar-protocolo.py --participant-browser --output target/pr33-review/msi-homologacao/protocol-production-20261210-04` | PASS, dez verificações; credenciais fornecidas pela entrada oculta, nunca por argumentos ou arquivos |
+| PKCE do professor e do participante via SUAP; JWKS público | PASS |
+| Ingresso, aprovação, heartbeat e blacklist verificada pelo Rust | PASS, versão 1 |
+| Pedido de saída sem rede | PASS, falha de rede sem interromper o monitoramento |
+| Reinício somente do adaptador sem rede, sequência contínua, eventos sem HMAC e nova chave na volta | PASS; API registra `client_restarted_offline` e recebe os eventos sintéticos |
+| Envio da evidência sintética e download autenticado pela API | PASS, JPEG de 11.883 bytes com SHA-256 igual ao enviado e estado `received` |
+| Saída online e tentativa de gravação depois do fim | PASS, `participant_left`, estado `Finished` e gravação recusada |
+| Limpeza verificada depois de fechar o adaptador | PASS: `events=0`, `evidences=0`, um `stream_state` encerrado, WAL vazio e marcadores sintéticos ausentes do SQLite/WAL |
+| Auditoria dos artefatos do ensaio e da saída do adaptador | PASS, sem senhas ou access tokens; auditoria completa, zero correspondências |
+| Encerramento da sessão sintética criada pelo roteiro | PASS |
+
+O relatório está em `target/pr33-review/msi-homologacao/protocol-production-20261210-04/results.json`;
+a conferência adicional da limpeza está em `cleanup.json` na mesma pasta. Os
+relatórios não incluem nomes de conta, credenciais, tokens ou inventário pessoal.
+O MSI conserva o SHA-256 de 12.13 e a versão instalada continua 0.1.1: a alteração
+desta rodada é do adaptador de ensaio, do roteiro e da documentação.
+
+O resultado valida o protocolo do núcleo contra os serviços publicados. Não
+substitui o login e as páginas do executável instalado, reboot/logoff real,
+conta independente do laboratório, atualização elevada por release assinada ou
+desinstalação/reinstalação. CA-08/09/12/13 continuam parcialmente pendentes.
+
+Foi preparado `target/pr33-review/msi-homologacao/reinstalar.ps1`, com sintaxe
+PowerShell validada, para a fase `UninstallReinstall` já descrita em 12.14.
+O operador deve executá-lo sem processos ARGOS abertos, em PowerShell como
+administrador; a sessão do agente não possui token elevado. O roteiro exige
+`install.json` aprovado, confere o MSI e recusa qualquer cliente aberto. Ele
+remove e verifica os recursos da instalação fresca, reinstala e preserva as
+filas dos perfis. Nenhuma desinstalação, reinício, publicação de release ou
+alteração de política foi feita durante o ensaio de protocolo. O cliente instalado
+foi preservado nessa etapa.
+
+### 12.17 Desinstalação executada e retomada da reinstalação (10/12/2026)
+
+A primeira execução elevada de `reinstalar.ps1` foi recusada no check
+`nenhum_cliente_aberto`, antes do MSI. A orientação de fechar pela bandeja estava
+incorreta: `tray.rs` documenta que essa versão não oferece comando "Sair".
+Depois que o operador encerrou o cliente, a segunda execução passou pelos checks
+da instalação e desinstalou com código `0`. Programa, registro HKLM, tarefa e
+`ProgramData\\Argos` foram removidos.
+
+O roteiro parou antes de reinstalar por `PSArgumentException`: no PowerShell,
+`Get-ItemPropertyValue` lançou a exceção ao consultar `Run\\ARGOS`, justamente
+porque o valor já havia sido removido, mesmo com `SilentlyContinue`. O teste foi
+corrigido para consultar a existência da propriedade na coleção de valores; a
+conferência posterior confirmou a entrada de inicialização ausente.
+
+Para retomar sem repetir a desinstalação, `-ResumeReinstall` exige o baseline
+fresco e um relatório anterior da mesma versão/fase, com desinstalação concluída
+e sem tentativa de instalação. Preserva uma cópia desse relatório e seu SHA-256,
+confere novamente todas as remoções e só então instala e verifica o pacote. O
+wrapper seleciona essa retomada quando o registro instalado está ausente; sem a
+evidência exigida, o roteiro recusa continuar.
+
+Parser PowerShell, ausência da entrada de inicialização e elegibilidade do
+relatório para a retomada: PASS. Nesse ponto, a conclusão da reinstalação ainda
+dependia da nova execução elevada pelo operador, registrada a seguir.
+
+### 12.18 Reinstalação concluída e preparação do teste de logon (10/12/2026)
+
+Murilo executou novamente o wrapper elevado e informou `Homologacao passed`.
+O agente leu o relatório: `status=passed`, 29 checks aprovados,
+`resumed_after_uninstall=true`, `uninstall_exit=0` e `install_exit=0`. As remoções
+foram reconferidas antes de reinstalar. O SHA-256 do relatório anterior arquivado
+corresponde ao `previous_uninstall_report_sha256` do resultado atual.
+
+| Verificação | Resultado / evidência |
+| --- | --- |
+| Desinstalação e conferência das remoções, seguidas de reinstalação | PASS; `target/pr33-review/msi-homologacao/uninstall-reinstall.json` |
+| Programa, HKLM, início no login, tarefa SYSTEM, atualizador versionado, coordenação e DACL após reinstalar | PASS; incluídos nos 29 checks |
+| `tests/t32/verificar-usuario.ps1 -Output target/pr33-review/msi-homologacao/usuario-pos-reinstalacao.json` | PASS, nove checks com token sem elevação; escrita recusada em binários, pasta, configuração e coordenação; leitura da coordenação permitida |
+| Registro restaurado | PASS, versão 0.1.1 e API/emissor do ambiente autorizado |
+| CA-13 | PASS na instalação fresca homologada; filas dos perfis não são removidas pelo roteiro/MSI |
+
+O resultado conclui a desinstalação/reinstalação desse MSI. CA-08 ainda exige o
+logon real e a conta independente do laboratório; CA-09 exige reboot durante
+uma prova; CA-12 exige a atualização elevada por release assinada. A consulta
+`gh release list --repo Argos-Exam-Monitor-System/argos-client --limit 5 --json tagName,isDraft,isPrerelease,publishedAt`
+retornou lista vazia. Nenhuma release foi criada ou publicada nesta rodada.
+
+Para a próxima verificação, foi gravado
+`target/pr33-review/msi-homologacao/logon-baseline.json`: horário do boot atual,
+versão/hash do executável instalado, entrada HKLM correta e zero processos
+ARGOS abertos. Depois que o operador reiniciar o Windows e entrar novamente,
+o agente poderá comparar o boot e conferir o processo iniciado automaticamente.
+O operador não deve abrir o cliente manualmente nesse intervalo. Essa etapa
+verifica CT-020 sem prova ativa; não comprova a retomada de CA-09. Não houve
+reinício nem logoff automático.
+
+### 12.19 Início automático depois de reboot real — CT-020 (10/12/2026)
+
+Murilo informou que reiniciou o Windows, após a orientação de voltar à conversa
+sem abrir o ARGOS manualmente. O agente comparou o boot com o baseline de 12.18:
+o novo boot é posterior e existe exatamente um cliente na sessão interativa.
+O PID 3156 foi iniciado depois do boot, pelo executável instalado em
+`Program Files\\ARGOS`, versão 0.1.1 e SHA-256 igual ao registrado antes do reinício.
+O token do processo não está elevado.
+
+| Verificação | Resultado |
+| --- | --- |
+| Reboot real detectado; nenhum cliente aberto no baseline | PASS |
+| Um cliente na sessão interativa, iniciado depois do boot | PASS |
+| Caminho instalado, versão e SHA-256 | PASS |
+| `OpenProcessToken` / `GetTokenInformation(TokenElevation)` | PASS, processo sem elevação |
+| Listener HTTP do cliente | PASS, somente `127.0.0.1`; acesso sem cookie retorna `403` |
+| CT-020 — início no login do Windows | PASS neste computador/usuário |
+| Tarefa `Atualizar` depois do logon | PASS conforme saída elevada fornecida pelo operador: `LastRunTime=10/12/2026 17:55:40`, `LastTaskResult=0`, `NumberOfMissedRuns=0` |
+
+As nove verificações estão em
+`target/pr33-review/msi-homologacao/logon-after-reboot.json`. O cliente permaneceu
+aberto; não houve login ou ingresso em prova pelo agente nessa rodada.
+
+A tarefa do atualizador não foi observável com esse token: o CIM não a listou e
+a consulta COM ao diretório `\\ARGOS` retornou acesso negado (`0x80070005`). Isso
+não comprova ausência ou falha da tarefa; sua estrutura havia passado na execução
+elevada de 12.18. Depois, Murilo executou `Get-ScheduledTaskInfo` em PowerShell
+elevado e forneceu a saída: a tarefa rodou às 17:55:40 do horário local e terminou
+com código `0`, sem execuções perdidas. Essa evidência foi acrescentada ao JSON
+com a origem explicitada como saída fornecida pelo operador; o agente não passou
+a ter acesso administrativo ao Agendador. O resultado confirma a execução do
+atualizador, mas não a instalação de uma versão nova por release assinada.
+
+Este reboot foi sem prova ativa. O resultado conclui CT-020 no usuário atual,
+mas CA-08 ainda exige a conta independente do laboratório e a UI; CA-09 e os
+efeitos de CT-104 durante uma prova continuam pendentes. A atualização elevada
+por release assinada (CA-12), as propostas/documentação comum e a revisão humana
+também permanecem pendentes. Nenhum reboot adicional, elevação, alteração de
+permissões ou publicação de release foi realizado pelo agente.
+
+### 12.20 Reboot durante prova no cliente instalado — CA-09 (10/12/2026)
+
+Murilo autorizou o ensaio no próprio ambiente, ciente da coleta normal de
+janelas/processos e possíveis capturas, com a orientação de deixar apenas dados
+de teste na área de trabalho. O teste usou o executável instalado 0.1.1 e os
+coletores reais. A sessão criada para o ensaio e as contas de teste são próprias
+da homologação; o agente consultou apenas metadados, contagens e estados necessários,
+sem exportar inventário, títulos de janelas, capturas ou credenciais nos relatórios.
+
+A sonda local `target/pr33-review/msi-homologacao/reboot-online.py` criou uma
+sessão de uma hora com preset de sistema (`--phase prepare`). O operador entrou
+pelo SUAP no ARGOS da bandeja, aceitou o aviso e informou o código. A fase `start`
+conferiu que o contexto da fila pertencia à mesma conta já validada no ensaio
+PKCE anterior e correspondia ao único ingresso dessa sessão; só então aprovou
+essa participação e iniciou a prova. O marco anterior ao reboot registra coleta
+autorizada, fila de envio zerada e os IDs da participação e conexão.
+
+Depois do reinício manual, a fase `verify` confirmou novo boot, um cliente iniciado
+automaticamente e heartbeat autorizado depois do boot, usando a mesma participação
+e conexão. O retorno pelo login normal do SUAP não exigiu novo código nem aprovação.
+A versão e o SHA-256 do executável instalado permaneceram iguais aos do baseline.
+
+| Verificação | Resultado |
+| --- | --- |
+| Reboot real durante sessão autorizada | PASS; cliente anterior PID 3156, posterior PID 11892, iniciado depois do novo boot |
+| Participação e conexão anteriores preservadas | PASS; mesmos dois IDs, sem novo ingresso/aprovação |
+| Heartbeat novo e retomada da coleta/envio | PASS; horário da API posterior ao boot, sequência avançou do marco 4 para 194 e 80 eventos aceitos ocorreram depois do boot |
+| Auditoria paginada dos eventos da sessão | PASS; 210 eventos conferidos, sem `event_chain_broken` ou `queue_records_missing`, inclusive como motivo de `client_tampering_detected` |
+| Presença durante o reboot | Observados um `participant_disconnected` e um `participant_reconnected`; o prazo exato de 15 s e o logoff separado não foram medidos nesta rodada |
+| Encerramento da sessão de teste | PASS; API em `finished`, participação em `ended`, contexto local encerrado e coleta desautorizada |
+| Limpeza local depois do fim | PASS; zero eventos pendentes, zero confirmados remanescentes e nenhuma linha de evidência |
+| CA-09 / CT-031, retorno com rede neste computador | PASS |
+
+O relatório está em
+`target/pr33-review/msi-homologacao/reboot-active-20261210-01.json`, com fase final
+`passed_and_ended`. Foram mantidos três eventos locais recusados (`confirmed=2`),
+sequências 206 a 208, todos `process_ended`: ocorreram depois de `ended_at` da API
+e antes do heartbeat que informou o fim ao cliente. A retenção desses recusados
+segue RNF-27/P-03; eles não representam envio pendente e não foram apagados pelo
+agente. Nenhum evento confirmado nem imagem permaneceu na fila desse ensaio.
+
+O resumo registra também um `windows_user_mismatch`; a conta/política independente
+do laboratório continua pendente em CA-08. O fluxo funcional de login, aviso,
+código e retorno foi exercitado pelo operador, mas não substitui a revisão visual
+completa das páginas e da bandeja. Logoff separado, reboot físico sem rede,
+atualização por release assinada e medições da entrega 4 não foram declarados
+aprovados por esse resultado. Não houve publicação de release ou alteração do
+MSI, da configuração instalada ou de políticas do Windows nesta rodada.
+
+### 12.21 Produção como padrão do MSI (10/12/2026)
+
+Depois de pausar os testes amplos, Murilo solicitou que os endereços de produção
+fossem os valores padrão do pacote. Essa autorização altera apenas o padrão da
+configuração de instalação; não aprova as demais propostas pendentes.
+
+O instalador agora aplica a API `https://argos.murlok.dev/api/v1` e o emissor
+`https://argos.murlok.dev/auth/realms/argos` quando os respectivos valores não
+vieram da linha de comando nem do registro existente. As ações padrão são
+condicionadas a propriedade vazia e executadas depois de `AppSearch` e da
+restauração dos parâmetros, antes de `LaunchConditions`, tanto na sequência UI
+quanto na execução silenciosa. A validação de HTTPS permanece.
+
+O README foi atualizado para `msiexec /i argos-client.msi`. A conferência do MSI
+passou a validar os padrões, as condições e a precedência nas duas sequências.
+O cenário negativo do roteiro de homologação usa URLs HTTP explícitas; ausência
+de parâmetros passa a ser uma instalação válida com os padrões de produção.
+
+Foi regenerado `target/msi/argos-client-0.1.1.msi` com os mesmos executáveis de
+release 0.1.1 e WiX 7.0.1. As 29 conferências das tabelas passaram. A revisão
+anterior do pacote, usada na homologação histórica, está preservada em
+`target/msi/argos-client-0.1.1-sem-padroes-producao.msi` com seu SHA-256 original.
+Os resultados anteriores descrevem essa revisão anterior, sem os novos padrões.
+
+Não houve instalação do pacote regenerado, mudança da configuração deste
+computador, retomada dos testes amplos, publicação de release, commit ou push.
+A instalação existente já usa produção e foi preservada. Evidência do pacote
+regenerado: `target/pr33-review/msi-homologacao/production-defaults-package.json`.
+
+### 12.22 Automação da release e alcance objetivo do PR (10/12/2026)
+
+Murilo solicitou o CI/CD do MSI com disponibilização na própria release e o PR
+das alterações e dos recursos compilados/testados. Essa solicitação autoriza
+o ajuste da preparação da release e a atualização do PR #33; não publica uma
+versão nem conclui os critérios de homologação ainda pendentes.
+
+Plano e implementação: manter o build/conferência do MSI no CI de PR; antecipar
+o build e o upload da release para um rascunho, disparado por tag ou manualmente;
+manter a publicação humana na `main`; testar as guardas e falhas sem acessar ou
+publicar releases reais; consolidar no PR as evidências já obtidas.
+
+O `release.yml` usa tag estável sem sufixo, valida a origem e a versão antes de
+compilar/assinar, usa WiX 7.0.1 e `Cargo.lock` e confere o MSI gerado com o mesmo
+projeto do CI. As actions do job foram fixadas por SHA dos repositórios oficiais;
+o token de escrita fica restrito ao job. `installer/prepare-release.sh` só cria
+ou retoma rascunho estável, com notas automáticas e os três artefatos. Falha da
+API não é tratada como release ausente; falha de upload mantém o rascunho. Não
+há comando de publicação automática nem sobrescrita de release publicada.
+Essa ordem segue a [orientação do GitHub para anexar antes de publicar](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+e preserva a publicação manual de `0612-deploy-release`. Não habilita releases
+imutáveis nem altera configurações do repositório automaticamente.
+
+O roteiro manual de homologação passou a exigir o SHA-256 esperado como parâmetro,
+em vez de assumir o hash histórico de uma revisão específica. O protótipo local
+inacabado de atualização elevada foi preservado em `target/pr33-review/experiments`,
+fora do código entregue e fora do MSI; não foi executado como homologação.
+
+| Verificação da preparação do PR | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings` | PASS; `target/pr33-review/validation-pr33-clippy.txt` |
+| `cargo test --workspace --locked -j 1` | PASS, 336 testes, zero falhas, uma sonda real ignorada; `CARGO_INCREMENTAL=0`, log `target/pr33-review/validation-pr33-tests.txt` |
+| `python -m unittest discover -s tests/release -v` | PASS, 15 testes: sete de origem/ordem/tag e oito da preparação, com `gh` sintético; log `target/pr33-review/validation-release-pipeline.txt` |
+| `actionlint .github/workflows/ci.yml .github/workflows/release.yml` | PASS com actionlint 1.7.12 oficial, checksum do download conferido; ferramenta somente no diretório ignorado `target/pr33-review/tools-actionlint` |
+| Parser PowerShell de `installer/*.ps1` e `tests/t32/*.ps1`; XML do WiX | PASS |
+| Conferência do MSI regenerado 0.1.1 | PASS, 29 verificações; mesmo SHA-256 de 12.21, sem instalar nem reconstruir os binários |
+| `git diff --check` | PASS |
+
+| Recurso / cenário | Evidência e alcance |
+| --- | --- |
+| Cliente e atualizador 0.1.1 | Build de release concluído; executáveis reais incluídos no MSI de 12.13/12.21 |
+| Inventário GitLens | Limite compartilhado de 8 MiB, quatro regressões sintéticas; o inventário real foi conferido somente na rodada autorizada de 12.11 |
+| Exclusão entre ingresso/retomada e instalação | Correção no núcleo/atualizador e testes com travas reais, inclusive processos separados e disputa na última consulta; não equivale a upgrade elevado completo |
+| Instalação, permissões e remoção/reinstalação | Aprovadas neste computador para o MSI anterior, SHA-256 `8f422f6117c822fbae7e0e505d22a397b76b63912419cb9c219d3e0bbfcd13cc`; token do operador sem elevação não substitui conta independente de laboratório |
+| Início no login e reboot com prova | Aprovados no executável instalado; CA-09 com rede, mesma participação/conexão e sem alertas falsos de lacuna; logoff separado e reboot físico sem rede não medidos |
+| Protocolo em produção | Ensaio sintético aprovado: PKCE/SUAP, ingresso, aprovação, heartbeat, blacklist, saída, retomada do adaptador sem rede, evidência e limpeza; não comprova revisão visual completa |
+| Produção como padrão do MSI | Pacote regenerado de 12.21 com 29 verificações de tabelas aprovadas; SHA-256 `9e6e24bc54cb0e8383a2d2b274f9f2decf10f9102a2f0137c00549c4cd4ad94f`; essa revisão não foi instalada |
+| Pipeline remoto de release | Implementado e testado localmente com Git/CLI sintéticos; primeira execução com o segredo real e primeira release permanecem pendentes |
+| CA-12: atualização elevada de ponta a ponta | Não homologada; tarefa com código 0 e testes do fluxo não comprovam instalação de uma versão nova assinada |
+| Conta e políticas do laboratório, UI completa, LOAD-005/006 | Pendentes; não declarados aprovados nem exigidos como parte desta automação |
+
+O PR mantém explícitos os reflexos de D-03/D-04 ainda pendentes em `docs/project`,
+que exigem PR próprio na infraestrutura e revisão do Murilo. O CI do novo commit
+deve ser consultado no GitHub; os resultados remotos de 0.1.0 não aprovam por
+antecipação o novo código. Os testes amplos na máquina seguem pausados.
 
 ## 13. Definition of Done
 

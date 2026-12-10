@@ -13,9 +13,10 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use argos_common::update::coordination::UpdateLease;
 use argos_common::update::{
-    MONITORING_FLAG, REGISTRY_KEY, REGISTRY_NOT_INSTALLED, REGISTRY_UPDATE_URL, REGISTRY_VERSION,
-    Version,
+    COORDINATION_FILE, MONITORING_FLAG, REGISTRY_KEY, REGISTRY_NOT_INSTALLED, REGISTRY_UPDATE_URL,
+    REGISTRY_VERSION, Version,
 };
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HLOCAL, LUID,
@@ -35,8 +36,8 @@ use windows::Win32::Security::{
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
-    OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GetFileInformationByHandle, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
@@ -66,6 +67,8 @@ use crate::task::{TASK_NAME, task_xml, utf16_with_bom};
 pub const CLIENT_EXE: &str = "argos-client.exe";
 /// Só SYSTEM e Administradores, sem herdar a permissão da pasta de cima.
 const PROTECTED_DACL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+/// Só leitura para usuários autenticados: podem reservar, nunca trocar ou apagar.
+const LOCK_DACL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;AU)";
 /// Sem janela de console para o `msiexec` e o `schtasks`.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Tempo para o cliente fechado sumir antes da instalação.
@@ -222,6 +225,13 @@ impl WindowsHost {
 }
 
 impl Host for WindowsHost {
+    type InstallationGuard = UpdateLease;
+
+    fn try_begin_installation(&self) -> Option<Self::InstallationGuard> {
+        let path = Dirs::locate()?.argos.join(COORDINATION_FILE);
+        UpdateLease::installer(&path).ok().flatten()
+    }
+
     fn installed_version(&self) -> Option<Version> {
         Key::open(KEY_READ)?
             .string(REGISTRY_VERSION)?
@@ -443,7 +453,8 @@ impl Dirs {
     /// Cria as duas pastas, se faltarem, e confere a proteção delas.
     pub fn secure(&self) -> Result<(), DirError> {
         secure_dir(&self.argos, true)?;
-        secure_dir(&self.updates, true)
+        secure_dir(&self.updates, true)?;
+        secure_coordination_file(&self.argos.join(COORDINATION_FILE))
     }
 }
 
@@ -464,11 +475,15 @@ struct Descriptor(PSECURITY_DESCRIPTOR);
 
 impl Descriptor {
     fn protected() -> Result<Self, DirError> {
+        Self::from_sddl(PROTECTED_DACL)
+    }
+
+    fn from_sddl(sddl: &str) -> Result<Self, DirError> {
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         // SAFETY: SDDL constante; o descritor é liberado no Drop.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                &HSTRING::from(PROTECTED_DACL),
+                &HSTRING::from(sddl),
                 SDDL_REVISION_1,
                 &mut descriptor,
                 None,
@@ -547,6 +562,59 @@ pub fn secure_dir(path: &Path, create: bool) -> Result<(), DirError> {
         return Err(DirError::Untrusted);
     }
     // SAFETY: handle aberto com WRITE_DAC; a ACL vive com o descritor.
+    let status = unsafe {
+        SetSecurityInfo(
+            handle.0,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(descriptor.dacl()?),
+            None,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(DirError::Protect)
+    }
+}
+
+/// Cria uma vez e preserva o mesmo arquivo nas atualizações, inclusive com reservas
+/// abertas. Não trunca nem substitui. A pasta-pai já foi conferida por `secure_dir`.
+fn secure_coordination_file(path: &Path) -> Result<(), DirError> {
+    let descriptor = Descriptor::from_sddl(LOCK_DACL)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0.0,
+        bInheritHandle: false.into(),
+    };
+    // SAFETY: abre a própria entrada; o descritor e o caminho vivem durante a chamada.
+    let handle = unsafe {
+        CreateFileW(
+            &HSTRING::from(path),
+            FILE_GENERIC_READ.0 | WRITE_DAC.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            Some(&attributes),
+            OPEN_ALWAYS,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    }
+    .map_err(|_| DirError::Open)?;
+    let handle = Owned(handle);
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: handle válido e estrutura completa para receber os atributos.
+    unsafe { GetFileInformationByHandle(handle.0, &mut info) }.map_err(|_| DirError::Open)?;
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+        || info.nNumberOfLinks != 1
+        || info.nFileSizeHigh != 0
+        || info.nFileSizeLow != 0
+        || !trusted_owner(handle.0)?
+    {
+        return Err(DirError::Untrusted);
+    }
+    // SAFETY: handle aberto com WRITE_DAC; o descritor permanece vivo.
     let status = unsafe {
         SetSecurityInfo(
             handle.0,

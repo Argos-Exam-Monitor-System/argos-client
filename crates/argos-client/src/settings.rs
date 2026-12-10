@@ -193,6 +193,23 @@ pub fn updater_gave_up() -> bool {
         .is_some()
 }
 
+/// Arquivo comum da máquina, criado e protegido pelo MSI; nunca vem do ambiente.
+#[cfg(windows)]
+pub fn update_lock_path() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: pasta comum da máquina; a memória devolvida é liberada abaixo.
+    let path =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None) }.ok()?;
+    let text = unsafe { path.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(path.as_ptr().cast())) };
+    Some(
+        PathBuf::from(text?)
+            .join("Argos")
+            .join(argos_common::update::COORDINATION_FILE),
+    )
+}
+
 /// Leitura de textos de `HKLM`, na visão de 64 bits, que é onde o MSI grava.
 #[cfg(windows)]
 pub(crate) mod registry {

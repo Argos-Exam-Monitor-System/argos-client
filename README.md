@@ -37,6 +37,8 @@ Arquitetura de `PT-PD-06` e `0312-MSI`, com a divisão em serviço deixada como 
 - O **atualizador** (`argos-update.exe`) roda como SYSTEM, por uma tarefa agendada, no login de
   qualquer usuário. Ele instala a versão nova assinada das GitHub Releases quando nenhuma sessão
   tem prova em andamento (SPEC-015, D-04).
+  No MSI, o nome inclui a versão (`argos-update-X.Y.Z.exe`), para a tarefa usar o
+  atualizador novo mesmo enquanto o anterior ainda está em execução.
 - O **aluno usa o cliente sem ser administrador**.
 
 O serviço separado da conta do aluno (`NT SERVICE\ArgosAgent`), previsto na entrega 2 da
@@ -494,12 +496,14 @@ wix eula accept wix7          # licença OSMF do WiX: taxa só para uso com rece
 **Instalar** (como administrador, numa máquina de teste):
 
 ```powershell
-msiexec /i argos-client.msi API_URL=https://servidor/api/v1 KEYCLOAK_ISSUER=https://servidor/realms/argos
+msiexec /i argos-client.msi
 ```
 
-- `API_URL` e `KEYCLOAK_ISSUER` são obrigatórias e em `https`; sem elas a instalação para com a
-  explicação. `UPDATE_URL` (opcional, `https`) troca o endereço do arquivo de versão, por exemplo
-  por um espelho do laboratório.
+- Sem parâmetros, usa produção: API `https://argos.murlok.dev/api/v1` e Keycloak
+  `https://argos.murlok.dev/auth/realms/argos`.
+- `API_URL` e `KEYCLOAK_ISSUER` são opcionais e permitem usar outro ambiente com `https`.
+  Valores explícitos prevalecem sobre o registro existente, que prevalece sobre os padrões.
+  `UPDATE_URL` (opcional, `https`) troca o endereço do arquivo de versão, por exemplo por um espelho.
 - O MSI instala os dois executáveis em `C:\Program Files\ARGOS`, a entrada de início no login em
   `HKLM\...\Run`, a configuração em `HKLM\SOFTWARE\Argos` (com a versão instalada em `Version`) e
   a tarefa `\ARGOS\Atualizar`. Numa atualização, as propriedades vêm do registro.
@@ -514,35 +518,73 @@ msiexec /i argos-client.msi API_URL=https://servidor/api/v1 KEYCLOAK_ISSUER=http
    prova já em andamento nunca é bloqueada.
 2. O atualizador, como SYSTEM, procura a mesma versão, baixa o MSI para
    `C:\ProgramData\Argos\Atualizacoes` e confere tamanho e SHA-256. Se nenhuma sessão tem prova
-   em andamento, fecha os clientes, instala e reabre o cliente em cada sessão com usuário.
+   em andamento e ele obtém a reserva exclusiva, fecha os clientes, instala e reabre o
+   cliente em cada sessão com usuário.
 3. Se a procura ou a instalação falha, ou há prova em outra sessão, o atualizador grava
    `UpdateNotInstalled` em `HKLM\SOFTWARE\Argos`, e o cliente libera o ingresso na hora. Sem esse
    aviso, a trava cai sozinha depois de 10 minutos.
 
+O instalador cria `C:\ProgramData\Argos\update.lock`, sem conteúdo, com leitura para
+os usuários e controle só para SYSTEM e Administradores. Cada cliente mantém uma reserva
+compartilhada desde o pedido de ingresso, incluindo a espera por aprovação e a retomada
+depois de reinício. O atualizador precisa da reserva exclusiva antes de fechar os clientes
+e a mantém até terminar a instalação, inclusive nas tentativas com `1618`. O prazo vencido
+de uma sessão que ainda pode ser estendida conserva a reserva; o fim confirmado a libera.
+Uma falha na procura de release não contorna essa proteção. O arquivo não deve ser apagado
+ou substituído durante uma atualização.
+
 O log do atualizador fica em `C:\ProgramData\Argos\Atualizacoes\argos-update.log`, só com
 versões, códigos e motivos.
 
-**Chave de assinatura (uma vez, pelo Murilo).** O arquivo de versão é assinado com ECDSA P-256. A
-chave privada nunca entra no repositório nem passa por outra pessoa:
+**Chave de assinatura.** O par ECDSA P-256 desta entrega foi gerado em 10/12/2026, por
+solicitação do Murilo. A pública está em `crates/argos-common/src/update_public_key.txt`,
+como Base64 dos 65 bytes SEC1; a privada foi entregue a ele em PEM PKCS#8, num arquivo
+local protegido fora do repositório.
 
-```bash
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out argos-update-chave.pem
-# chave pública, no formato do código (Base64 dos 65 bytes do ponto)
-openssl pkey -in argos-update-chave.pem -pubout -outform DER | tail -c 65 | base64 -w0 \
-  > crates/argos-common/src/update_public_key.txt
-gh secret set ARGOS_UPDATE_SIGNING_KEY < argos-update-chave.pem
-```
+O Murilo deve cadastrar o segredo de repositório `ARGOS_UPDATE_SIGNING_KEY` no GitHub do
+`argos-client`, usando o conteúdo completo desse PEM, incluindo as linhas de início e fim.
+Esse cadastro usa o par já gerado. A chave privada permanece fora do código, dos logs e
+das conversas; guarde uma cópia em um cofre de segredos.
 
-Faça commit do `update_public_key.txt` e guarde o `argos-update-chave.pem` fora do computador
-(por exemplo, num cofre de senhas); depois apague a cópia local. Enquanto o arquivo diz
-`SEM-CHAVE`, o cliente e o atualizador não aceitam nenhuma atualização, e o workflow de release
-falha avisando.
+A alteração da pública precisa entrar no PR. O segredo foi cadastrado pelo Murilo e sua
+existência foi confirmada pela API do GitHub em 10/12/2026. O workflow confere se a privada
+do segredo corresponde à pública embutida antes de assinar; um segredo ausente ou diferente
+interrompe a publicação dos artefatos. A primeira execução remota da assinatura continua
+pendente; a API não permite consultar o valor do segredo.
 
-**Publicar uma versão.** Suba a versão em `[workspace.package]` do `Cargo.toml`, integre, crie a
-tag `vX.Y.Z` e publique a release no GitHub. O workflow
-[`release.yml`](.github/workflows/release.yml) confere a tag, gera o MSI, assina o
-`argos-update.json` e anexa o MSI, o arquivo e a assinatura à release. Os clientes procuram em
-`releases/latest`.
+**Publicar uma versão.** A publicação continua manual (`0612-deploy-release`); o build e o
+upload são automáticos, antes dela:
+
+1. Suba a versão em `[workspace.package]` do `Cargo.toml`, atualize o `Cargo.lock` e revise o
+   PR para `develop`. Integre `develop → main` com o CI aprovado.
+2. Crie e envie a tag estável `vX.Y.Z` no commit aprovado da `main`. O push da tag dispara
+   [`release.yml`](.github/workflows/release.yml). A tag deve existir antes de publicar a release.
+3. O workflow confere o commit real da tag, inclusive anotada, contra a `main` remota e a
+   versão do workspace; compila com `--locked`, gera o MSI com WiX 7.0.1 e confere suas tabelas.
+   Valida a correspondência da chave do segredo com a pública, assina o manifesto com P-256
+   e verifica a assinatura. Só então cria ou retoma uma release **em rascunho**, com notas
+   automáticas, e anexa `argos-client-X.Y.Z.msi`, `argos-update.json` e `argos-update.json.sig`.
+4. Depois do job verde, confira os três arquivos e publique o rascunho pelo GitHub como
+   release estável/latest. Os clientes instalados procuram em `releases/latest`.
+
+Para preparar uma tag já existente ou repetir uma execução que falhou, use **Actions →
+Release → Run workflow**, escolhendo a branch `main` e informando a tag. O workflow precisa
+estar integrado à `main` para a execução manual. Uma release publicada nunca é sobrescrita;
+correções saem em outra versão. Falhas de build, validação, assinatura ou upload não publicam
+o rascunho. Essa ordem também permite habilitar releases imutáveis no repositório.
+
+O segredo `ARGOS_UPDATE_SIGNING_KEY` já cadastrado é usado somente no job de release. As
+actions desse job estão fixadas por SHA e o token recebe escrita em conteúdo só nesse job.
+O manifesto assinado protege a atualização; MSI e executáveis continuam sem certificado
+Authenticode (SPEC-015, L-04).
+
+**Estado da homologação.** A versão 0.1.1 foi compilada e uma revisão do MSI foi instalada,
+desinstalada e reinstalada neste computador, com verificações de permissões, início no
+login e reboot durante prova. O pacote regenerado com produção como padrão passou nas
+29 conferências de tabelas, mas essa revisão ainda não foi instalada. Atualização elevada
+por uma release assinada, conta independente com políticas do laboratório e medições de
+recursos continuam pendentes. A [SPEC-015, seção 12](docs/specs/015-protecao-horario-limite-e-instalador.md#12-registro-de-implementação-e-validação)
+registra o alcance e o hash de cada revisão; compilar não equivale a homologar a instalação.
 
 ## Antes de abrir um PR
 
@@ -557,6 +599,9 @@ O CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) roda esses mesmos 
 `MSI`, gera e confere o instalador. Se algum
 falhar, o PR não pode ser integrado. O relatório de cobertura fica no artefato `cobertura` da
 execução (aba *Actions*); o resumo aparece na própria página da execução.
+
+O job Windows também executa `python -m unittest discover -s tests/release -v`, que
+verifica a origem das releases com repositórios Git sintéticos, sem publicar artefatos.
 
 Para ver a cobertura na sua máquina (instale uma vez com `cargo install cargo-llvm-cov` e
 `rustup component add llvm-tools`):

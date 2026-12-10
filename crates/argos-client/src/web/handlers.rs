@@ -227,6 +227,8 @@ async fn submit_code(State(app): State<Arc<App>>, Form(form): Form<CodeForm>) ->
             Ok(_)=>Ok(()),
             Err(argos_client::agent::AgentError::Api(error))if error.status==422=>Err("Código de ingresso inválido."),
             Err(argos_client::agent::AgentError::Login)=>Err("Entre novamente antes de solicitar o ingresso."),
+            Err(argos_client::agent::AgentError::Updating)=>Err(argos_client::update::PENDING_MESSAGE),
+            Err(argos_client::agent::AgentError::UpdateProtection)=>Err("Não foi possível proteger a sessão contra atualizações. Solicite a reinstalação do ARGOS."),
             Err(_)=>Err("Não foi possível enviar o pedido de ingresso. Confira a conexão e tente novamente."),
         }
     }.await;

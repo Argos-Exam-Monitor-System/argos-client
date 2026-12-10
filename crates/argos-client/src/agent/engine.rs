@@ -1,12 +1,13 @@
 use super::store::{NewPrint, PrintState};
 use super::{Api, ApiError, Context, Queue, QueueError, Secret};
+use argos_common::update::coordination::UpdateLease;
 use argos_common::{Classification, *};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
@@ -27,6 +28,10 @@ pub enum AgentError {
     Invalid,
     #[error("eventos pendentes não foram enviados a tempo")]
     Pending,
+    #[error("O ARGOS está sendo atualizado. Aguarde alguns instantes e tente novamente.")]
+    Updating,
+    #[error("não foi possível proteger a sessão contra atualizações; reinstale o ARGOS")]
+    UpdateProtection,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeStatus {
@@ -292,6 +297,11 @@ impl State {
     }
 }
 
+struct UpdateProtection {
+    path: PathBuf,
+    lease: Option<UpdateLease>,
+}
+
 pub struct Agent {
     api: Api,
     auth: Mutex<Option<Auth>>,
@@ -300,6 +310,7 @@ pub struct Agent {
     flush_lock: AsyncMutex<()>,
     print_lock: AsyncMutex<()>,
     leave_lock: AsyncMutex<()>,
+    update_protection: Mutex<Option<UpdateProtection>>,
     wake: Notify,
 }
 impl Agent {
@@ -340,8 +351,66 @@ impl Agent {
             flush_lock: AsyncMutex::new(()),
             print_lock: AsyncMutex::new(()),
             leave_lock: AsyncMutex::new(()),
+            update_protection: Mutex::new(None),
             wake: Notify::new(),
         }))
+    }
+    /// Antes de expor o agente instalado: protege também a prova gravada no reinício,
+    /// antes do login ou da primeira varredura. Desenvolvimento continua sem instalador.
+    pub async fn configure_update_lock(
+        &self,
+        path: &Path,
+        windows_user: &str,
+    ) -> Result<(), AgentError> {
+        let _control = self.heartbeat_lock.lock().await;
+        let lease = UpdateLease::client(path)
+            .map_err(|_| AgentError::UpdateProtection)?
+            .ok_or(AgentError::Updating)?;
+        let state = self.state.lock().await;
+        let resumable = state
+            .queue
+            .latest_for_windows_user(self.api.origin(), windows_user)?
+            .is_some_and(|ctx| ctx.resumable_at(Utc::now()));
+        let keep = resumable || state.context.as_ref().is_some_and(|ctx| !ctx.ended);
+        let mut protection = self
+            .update_protection
+            .lock()
+            .map_err(|_| AgentError::UpdateProtection)?;
+        // Configuração única: não trocar o arquivo de coordenação de uma prova já aberta.
+        if protection.is_some() {
+            return Err(AgentError::UpdateProtection);
+        }
+        *protection = Some(UpdateProtection {
+            path: path.to_path_buf(),
+            lease: keep.then_some(lease),
+        });
+        Ok(())
+    }
+
+    fn reserve_update(&self) -> Result<(), AgentError> {
+        let mut protection = self
+            .update_protection
+            .lock()
+            .map_err(|_| AgentError::UpdateProtection)?;
+        if let Some(protection) = protection.as_mut()
+            && protection.lease.is_none()
+        {
+            protection.lease = Some(
+                UpdateLease::client(&protection.path)
+                    .map_err(|_| AgentError::UpdateProtection)?
+                    .ok_or(AgentError::Updating)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Só chamado com heartbeat_lock e após fim definitivo, nunca só pelo prazo vencido.
+    fn release_update(&self) {
+        if let Ok(mut protection) = self.update_protection.lock()
+            && let Some(protection) = protection.as_mut()
+        {
+            protection.lease = None;
+        }
     }
     pub fn set_token(
         &self,
@@ -416,6 +485,9 @@ impl Agent {
             return Err(AgentError::Login);
         }
         let _control = self.heartbeat_lock.lock().await;
+        // Publicar a reserva antes da RPC: abrange pedido pendente e aprovação,
+        // mesmo se a procura da release falhar ou a trava da página expirar.
+        self.reserve_update()?;
         let response = self
             .api
             .enroll(&auth.token, input)
@@ -558,8 +630,11 @@ impl Agent {
             };
             // Fim declarado pela API ou conexão substituída: só um novo ingresso muda isso.
             if context.ended {
+                self.release_update();
                 return Ok(());
             }
+            // Também cobre o contexto restaurado do disco após login com rede.
+            self.reserve_update()?;
             let request = HeartbeatRequest {
                 last_sequence: state.queue.last_sequence(context.connection_id)?,
                 blacklist_version: state
@@ -618,6 +693,7 @@ impl Agent {
                     if let Some(ctx) = state.context.as_ref() {
                         state.queue.save_context(ctx)?;
                     }
+                    self.release_update();
                 }
                 state.issue =
                     Some("Não foi possível atualizar a presença. As pendências foram preservadas.");
@@ -663,6 +739,9 @@ impl Agent {
             }
             if let Some(ctx) = state.context.as_ref() {
                 state.queue.save_context(ctx)?;
+            }
+            if over {
+                self.release_update();
             }
             return Ok(());
         }
@@ -796,6 +875,7 @@ impl Agent {
     /// saem sem HMAC, com a sequência contínua; na volta da rede, o aluno entra de novo
     /// e o heartbeat entrega uma chave nova. Devolve `true` quando retomou.
     pub async fn resume_offline(&self, windows_user: &str) -> Result<bool, AgentError> {
+        let _control = self.heartbeat_lock.lock().await;
         if windows_user.is_empty() || self.auth().is_ok() {
             return Ok(false);
         }
@@ -811,6 +891,7 @@ impl Agent {
         let Some(context) = candidate.filter(|ctx| ctx.resumable_at(Utc::now())) else {
             return Ok(false);
         };
+        self.reserve_update()?;
         // Só sem rede: com a API ao alcance, o aluno entra de novo e o heartbeat decide.
         match self.api.jwks().await {
             Err(error) if error.status == 0 => {}
@@ -934,6 +1015,7 @@ impl Agent {
         state.signer = None;
         state.status = RuntimeStatus::Finished;
         state.issue = Some("Você saiu da sessão. A participação foi encerrada.");
+        self.release_update();
         drop(state);
         self.wake.notify_one();
         Ok(())

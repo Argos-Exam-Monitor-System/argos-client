@@ -13,6 +13,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use serde::Deserialize;
 
+pub mod coordination;
+
 /// Onde procurar a versão nova, quando o MSI não troca o endereço (`UPDATE_URL`).
 pub const MANIFEST_URL: &str = "https://github.com/Argos-Exam-Monitor-System/argos-client/releases/latest/download/argos-update.json";
 /// Chave do registro gravada pelo MSI, na visão de 64 bits (P-16).
@@ -29,6 +31,8 @@ pub const REGISTRY_NOT_INSTALLED: &str = "UpdateNotInstalled";
 /// (`Local\ArgosMonitoring`) e o atualizador procura como `Session\{id}\ArgosMonitoring`
 /// (P-22).
 pub const MONITORING_FLAG: &str = "ArgosMonitoring";
+/// Arquivo estável em ProgramData\\Argos, criado pelo instalador, sem dados do aluno.
+pub const COORDINATION_FILE: &str = "update.lock";
 /// A assinatura fica ao lado do arquivo de versão, com este sufixo.
 pub const SIGNATURE_SUFFIX: &str = ".sig";
 /// Limite do arquivo de versão; o real tem poucas centenas de bytes.
@@ -39,9 +43,9 @@ pub const MAX_SIGNATURE_BYTES: usize = 128;
 pub const MAX_MSI_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_URL_LEN: usize = 2048;
 
-/// Base64 dos 65 bytes SEC1 da chave pública da release, ou `SEM-CHAVE` enquanto o Murilo
-/// não criar o par de chaves (README, "Atualização automática"). Sem chave, nenhuma
-/// atualização é aceita (L-10).
+/// Base64 dos 65 bytes SEC1 da chave pública da release. `SEM-CHAVE` é o marcador de
+/// uma instalação ainda não provisionada; sem chave nenhuma atualização é aceita.
+/// A chave privada correspondente fica fora do repositório (README, "Atualização automática").
 const RELEASE_KEY: &str = include_str!("update_public_key.txt");
 const NO_KEY: &str = "SEM-CHAVE";
 

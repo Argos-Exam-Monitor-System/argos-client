@@ -1,6 +1,6 @@
 <#
   Confere as tabelas do MSI gerado, sem instalar (SPEC-015, CA-08 e CA-13): arquivos,
-  início no login, configuração no registro, propriedades obrigatórias, tarefa de
+  início no login, configuração no registro, padrões de produção, tarefa de
   atualização, remoção e proteção contra versão mais antiga.
 
   Uso: ./installer/check-msi.ps1 -Msi target/msi/argos-client.msi [-Version 0.1.0]
@@ -51,7 +51,11 @@ Assert-That ($template -like 'x64;*') "pacote de 64 bits ($template)"
 
 $files = (Get-Rows 'SELECT `FileName` FROM `File`') | ForEach-Object { ($_[0] -split '\|')[-1] }
 Assert-That ($files -contains 'argos-client.exe') 'argos-client.exe no pacote'
-Assert-That ($files -contains 'argos-update.exe') 'argos-update.exe no pacote'
+if ($Version) {
+    Assert-That ($files -contains "argos-update-$Version.exe") 'atualizador com caminho próprio da versão no pacote'
+} else {
+    Assert-That ([bool]($files | Where-Object { $_ -match '^argos-update-\d+\.\d+\.\d+\.exe$' })) 'atualizador com caminho próprio da versão no pacote'
+}
 $directories = Get-Rows 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`'
 Assert-That ([bool]($directories | Where-Object { $_[0] -eq 'INSTALLFOLDER' -and $_[1] -eq 'ProgramFiles64Folder' -and $_[2] -match 'ARGOS' })) 'pasta em Program Files\ARGOS'
 
@@ -69,18 +73,33 @@ Assert-That ((Find-Value 'SOFTWARE\Argos' 'UpdateUrl') -eq '[UPDATE_URL]') 'Upda
 Assert-That ([bool]($registry | Where-Object { $_[0] -eq '2' -and $_[1] -eq 'SOFTWARE\Argos' -and $_[2] -eq '-' })) 'chave SOFTWARE\Argos removida na desinstalação'
 
 $launch = (Get-Rows 'SELECT `Condition` FROM `LaunchCondition`') | ForEach-Object { $_[0] }
-Assert-That ([bool]($launch | Where-Object { $_ -match 'API_URL << "https://"' -and $_ -match 'KEYCLOAK_ISSUER << "https://"' })) 'instalação exige API_URL e KEYCLOAK_ISSUER em https'
+Assert-That ([bool]($launch | Where-Object { $_ -match 'API_URL << "https://"' -and $_ -match 'KEYCLOAK_ISSUER << "https://"' })) 'endereços efetivos da API e do Keycloak precisam usar https'
 Assert-That ([bool]($launch | Where-Object { $_ -match 'UPDATE_URL << "https://"' })) 'UPDATE_URL, se houver, em https'
 
-# 0x400 = no script (deferred); 0x800 = sem personificar (SYSTEM); 0x100 = rollback.
+# 0x400 = no script; 0x800 = sem personificar (SYSTEM); 0x100 = rollback; 0x200 = commit.
 $actions = @{}
 foreach ($row in (Get-Rows 'SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`')) { $actions[$row[0]] = $row }
+Assert-That ($actions['SetDefaultApiUrl'][2] -eq 'API_URL' -and $actions['SetDefaultApiUrl'][3] -eq 'https://argos.murlok.dev/api/v1') 'API de produção embutida como padrão'
+Assert-That ($actions['SetDefaultKeycloakIssuer'][2] -eq 'KEYCLOAK_ISSUER' -and $actions['SetDefaultKeycloakIssuer'][3] -eq 'https://argos.murlok.dev/auth/realms/argos') 'Keycloak de produção embutido como padrão'
+foreach ($table in @('InstallUISequence', 'InstallExecuteSequence')) {
+    $ordered = @{}
+    foreach ($row in (Get-Rows ('SELECT `Action`, `Condition`, `Sequence` FROM `' + $table + '`'))) {
+        $ordered[$row[0]] = $row
+    }
+    $chain = @('AppSearch','SetAPI_URL','SetKEYCLOAK_ISSUER','SetUPDATE_URL','SetDefaultApiUrl','SetDefaultKeycloakIssuer','LaunchConditions')
+    $correct = $true
+    for ($i = 1; $i -lt $chain.Count; $i++) {
+        if (-not $ordered.ContainsKey($chain[$i]) -or [int]$ordered[$chain[$i]][2] -le [int]$ordered[$chain[$i-1]][2]) { $correct = $false }
+    }
+    Assert-That $correct "$table aplica padrões depois do registro e das substituições, antes da validação"
+    Assert-That ($ordered['SetDefaultApiUrl'][1] -eq 'NOT API_URL' -and $ordered['SetDefaultKeycloakIssuer'][1] -eq 'NOT KEYCLOAK_ISSUER') "$table preserva endereços já definidos"
+}
 function Test-Action([string] $id, [string] $target, [int] $bits) {
     $action = $actions[$id]
     $null -ne $action -and $action[2] -eq 'UpdaterExe' -and $action[3] -eq $target -and (([int]$action[1] -band $bits) -eq $bits)
 }
 Assert-That (Test-Action 'RegistrarTarefa' '--instalar-tarefa' 0xC00) 'tarefa registrada pelo atualizador como SYSTEM'
-Assert-That (Test-Action 'RenovarTarefa' '--instalar-tarefa' 0xC00) 'tarefa renovada numa atualização'
+Assert-That (Test-Action 'RenovarTarefa' '--instalar-tarefa' 0xE00) 'tarefa renovada só na confirmação da atualização (rollback preserva a anterior)'
 Assert-That (Test-Action 'DesfazerTarefa' '--remover' 0xD00) 'tarefa desfeita se a instalação voltar atrás'
 Assert-That (Test-Action 'RemoverTarefaEDados' '--remover' 0xC00) 'tarefa e C:\ProgramData\Argos removidas na desinstalação'
 $sequence = @{}

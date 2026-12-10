@@ -184,6 +184,110 @@ mod delivery_one {
         }
     }
 
+    fn coordination(fixture: &Fixture) -> PathBuf {
+        let path = fixture.directory.join("synthetic-update.lock");
+        std::fs::File::create(&path).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn update_reservation_covers_enrollment_waiting_monitoring_and_confirmed_leave() {
+        use argos_common::update::coordination::UpdateLease;
+        let mut f = Fixture::new().await;
+        let path = coordination(&f);
+        f.restart();
+        f.agent().configure_update_lock(&path, USER).await.unwrap();
+        login(f.agent());
+        let installer = UpdateLease::installer(&path).unwrap().unwrap();
+        assert!(matches!(
+            f.agent().enroll(&request()).await,
+            Err(AgentError::Updating)
+        ));
+        drop(installer);
+        f.agent().enroll(&request()).await.unwrap();
+        // O pedido ainda aguarda aprovação: o atualizador já não pode fechá-lo.
+        assert!(UpdateLease::installer(&path).unwrap().is_none());
+        f.authorize().await;
+        assert!(UpdateLease::installer(&path).unwrap().is_none());
+        f.agent().leave().await.unwrap();
+        assert!(UpdateLease::installer(&path).unwrap().is_some());
+        // A liberação por falha da procura de release não contorna a reserva do núcleo.
+        let installer = UpdateLease::installer(&path).unwrap().unwrap();
+        assert!(matches!(
+            f.agent().enroll(&request()).await,
+            Err(AgentError::Updating)
+        ));
+        drop(installer);
+    }
+
+    #[tokio::test]
+    async fn an_online_restore_reserves_before_the_heartbeat_can_authorize() {
+        use argos_common::update::coordination::UpdateLease;
+        let mut f = Fixture::new().await;
+        let path = coordination(&f);
+        f.restart();
+        f.agent().configure_update_lock(&path, USER).await.unwrap();
+        login(f.agent());
+        let installer = UpdateLease::installer(&path).unwrap().unwrap();
+        let calls = f.mock.control.lock().unwrap().heartbeats.len();
+        assert!(matches!(
+            f.agent().heartbeat().await,
+            Err(AgentError::Updating)
+        ));
+        assert_eq!(f.mock.control.lock().unwrap().heartbeats.len(), calls);
+        assert!(f.agent().monitoring().await.is_none());
+        drop(installer);
+        f.authorize().await;
+        assert!(UpdateLease::installer(&path).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_resumable_exam_is_reserved_before_login_and_survives_an_offline_restart() {
+        use argos_common::update::coordination::UpdateLease;
+        let mut f = Fixture::new().await;
+        let path = coordination(&f);
+        f.authorize().await;
+        f.restart();
+        let installer = UpdateLease::installer(&path).unwrap().unwrap();
+        assert!(matches!(
+            f.agent().configure_update_lock(&path, USER).await,
+            Err(AgentError::Updating)
+        ));
+        assert!(f.agent().monitoring().await.is_none());
+        drop(installer);
+        f.agent().configure_update_lock(&path, USER).await.unwrap();
+        assert!(UpdateLease::installer(&path).unwrap().is_none());
+        f.gate.set_online(false);
+        assert!(f.agent().resume_offline(USER).await.unwrap());
+        f.agent().record(observation()).await.unwrap();
+        assert!(UpdateLease::installer(&path).unwrap().is_none());
+        f.restart();
+        // O fechamento do processo libera o handle; o próximo início reserva de novo.
+        assert!(UpdateLease::installer(&path).unwrap().is_some());
+        f.agent().configure_update_lock(&path, USER).await.unwrap();
+        assert!(UpdateLease::installer(&path).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn only_a_definitive_end_releases_the_reservation_not_an_extendable_deadline() {
+        use argos_common::update::coordination::UpdateLease;
+        let f = Fixture::new().await;
+        let path = coordination(&f);
+        f.agent().configure_update_lock(&path, USER).await.unwrap();
+        f.authorize().await;
+        f.mock.control.lock().unwrap().deadline = chrono::Utc::now() - chrono::Duration::seconds(1);
+        f.agent().heartbeat().await.unwrap();
+        assert!(f.agent().monitoring().await.is_none());
+        assert!(UpdateLease::installer(&path).unwrap().is_none());
+        f.mock.control.lock().unwrap().deadline =
+            chrono::Utc::now() + chrono::Duration::minutes(10);
+        f.agent().heartbeat().await.unwrap();
+        assert!(f.agent().monitoring().await.is_some());
+        f.mock.control.lock().unwrap().session_status = SessionStatus::Finished;
+        f.agent().heartbeat().await.unwrap();
+        assert!(UpdateLease::installer(&path).unwrap().is_some());
+    }
+
     #[tokio::test]
     async fn leaving_sends_everything_pending_first_and_then_stops_collecting() {
         let f = Fixture::new().await;

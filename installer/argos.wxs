@@ -3,7 +3,8 @@
   Instalador do cliente ARGOS (SPEC-015, entrega 3). WiX Toolset 7.0.1.
 
   Por máquina, instalado pelo administrador:
-    msiexec /i argos-client.msi API_URL=https://... KEYCLOAK_ISSUER=https://...
+    msiexec /i argos-client.msi
+  API_URL e KEYCLOAK_ISSUER opcionais trocam os endereços padrão de produção.
   UPDATE_URL (opcional) troca o endereço do arquivo de versão, por exemplo por um espelho.
 
   Gerado por installer/build-msi.ps1, que passa Version, ClientExe e UpdaterExe.
@@ -26,7 +27,8 @@
     <!--
       Configuração de produção (P-12, P-16). Numa atualização, ninguém passa as
       propriedades: elas vêm do registro gravado na instalação. Um valor passado na linha
-      de comando vale mais que o do registro.
+      de comando vale mais que o do registro. Sem nenhum dos dois, usa produção.
+      Os padrões são aplicados depois da busca e das substituições explícitas.
     -->
     <Property Id="API_URL" Secure="yes">
       <RegistrySearch Id="ApiUrlAnterior" Root="HKLM" Key="SOFTWARE\Argos" Name="ApiBaseUrl"
@@ -49,16 +51,23 @@
                  Condition="CMDLINE_API_URL" />
     <SetProperty Id="CMDLINE_KEYCLOAK_ISSUER" Value="[KEYCLOAK_ISSUER]" Before="AppSearch"
                  Sequence="first" Condition="KEYCLOAK_ISSUER" />
-    <SetProperty Id="KEYCLOAK_ISSUER" Value="[CMDLINE_KEYCLOAK_ISSUER]" After="AppSearch"
+    <SetProperty Id="KEYCLOAK_ISSUER" Value="[CMDLINE_KEYCLOAK_ISSUER]" After="SetAPI_URL"
                  Sequence="first" Condition="CMDLINE_KEYCLOAK_ISSUER" />
     <SetProperty Id="CMDLINE_UPDATE_URL" Value="[UPDATE_URL]" Before="AppSearch" Sequence="first"
                  Condition="UPDATE_URL" />
-    <SetProperty Id="UPDATE_URL" Value="[CMDLINE_UPDATE_URL]" After="AppSearch" Sequence="first"
+    <SetProperty Id="UPDATE_URL" Value="[CMDLINE_UPDATE_URL]" After="SetKEYCLOAK_ISSUER" Sequence="first"
                  Condition="CMDLINE_UPDATE_URL" />
 
-    <!-- Sem as duas URLs em https, a instalação para com a explicação. -->
+    <SetProperty Id="API_URL" Action="SetDefaultApiUrl"
+                 Value="https://argos.murlok.dev/api/v1" After="SetUPDATE_URL"
+                 Sequence="first" Condition="NOT API_URL" />
+    <SetProperty Id="KEYCLOAK_ISSUER" Action="SetDefaultKeycloakIssuer"
+                 Value="https://argos.murlok.dev/auth/realms/argos" After="SetDefaultApiUrl"
+                 Sequence="first" Condition="NOT KEYCLOAK_ISSUER" />
+
+    <!-- Os padrões e eventuais substituições precisam usar https. -->
     <Launch Condition='Installed OR (API_URL &lt;&lt; "https://" AND KEYCLOAK_ISSUER &lt;&lt; "https://")'
-            Message="Informe API_URL e KEYCLOAK_ISSUER, começando com https://. Exemplo: msiexec /i argos-client.msi API_URL=https://servidor/api/v1 KEYCLOAK_ISSUER=https://servidor/realms/argos" />
+            Message="API_URL e KEYCLOAK_ISSUER precisam começar com https://. Sem parâmetros, o instalador usa o ambiente de produção do ARGOS." />
     <Launch Condition='Installed OR NOT UPDATE_URL OR UPDATE_URL &lt;&lt; "https://"'
             Message="UPDATE_URL precisa começar com https://." />
 
@@ -72,7 +81,9 @@
         <File Id="ClientExe" Name="argos-client.exe" Source="$(var.ClientExe)" />
       </Component>
       <Component>
-        <File Id="UpdaterExe" Name="argos-update.exe" Source="$(var.UpdaterExe)" />
+        <!-- O atualizador em execução não pode deixar a tarefa usando o protocolo
+             antigo até o reboot. Cada versão tem um caminho próprio. -->
+        <File Id="UpdaterExe" Name="argos-update-$(var.Version).exe" Source="$(var.UpdaterExe)" />
       </Component>
 
       <!-- Início no login de qualquer usuário (CT-020, RF-16). -->
@@ -109,8 +120,10 @@
     -->
     <CustomAction Id="RegistrarTarefa" FileRef="UpdaterExe" ExeCommand="--instalar-tarefa"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <!-- Trocar o caminho da tarefa só depois da confirmação: se houver rollback,
+         a tarefa anterior continua apontando para o executável anterior. -->
     <CustomAction Id="RenovarTarefa" FileRef="UpdaterExe" ExeCommand="--instalar-tarefa"
-                  Execute="deferred" Impersonate="no" Return="ignore" />
+                  Execute="commit" Impersonate="no" Return="ignore" />
     <CustomAction Id="DesfazerTarefa" FileRef="UpdaterExe" ExeCommand="--remover"
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="RemoverTarefaEDados" FileRef="UpdaterExe" ExeCommand="--remover"

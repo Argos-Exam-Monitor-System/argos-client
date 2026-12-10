@@ -1,6 +1,7 @@
 //! Inventário pontual após aceite. Das extensões lê só a lista do perfil do navegador e
 //! os manifestos do VS Code, não histórico nem cookies.
 use crate::CollectError;
+use crate::extensions::MANIFEST_LIMIT;
 use argos_common::{BrowserExtension, EditorExtension, InitialState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -89,10 +90,10 @@ fn metadata(path: &Path, root: &Path) -> Result<Value, CollectError> {
     let file = fs::File::open(actual).map_err(|_| failure())?;
     use std::io::Read;
     let mut bytes = Vec::new();
-    file.take(1_048_577)
+    file.take(MANIFEST_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| failure())?;
-    if bytes.len() > 1_048_576 {
+    if bytes.len() as u64 > MANIFEST_LIMIT {
         return Err(failure());
     }
     serde_json::from_slice(&bytes).map_err(|_| failure())
@@ -204,6 +205,75 @@ impl InitialSnapshotProvider for WindowsSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir()
+                .join(format!("argos-inventory-{}-{nanos}", std::process::id()));
+            fs::create_dir_all(path.join("synthetic.large-1.0.0")).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, bytes: &[u8]) {
+            fs::write(self.0.join("synthetic.large-1.0.0/package.json"), bytes).unwrap();
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn editor_inventory_accepts_a_manifest_at_the_shared_limit() {
+        let folder = Folder::new();
+        let mut manifest =
+            br#"{"publisher":"synthetic","name":"large","displayName":"Synthetic Large"}"#.to_vec();
+        manifest.resize(MANIFEST_LIMIT as usize, b' ');
+        folder.write(&manifest);
+
+        let found = editor_extensions(&folder.0).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "synthetic.large");
+        assert_eq!(found[0].name.as_deref(), Some("Synthetic Large"));
+    }
+
+    #[test]
+    fn editor_inventory_rejects_a_manifest_above_the_shared_limit() {
+        let folder = Folder::new();
+        let mut manifest = br#"{"publisher":"synthetic","name":"large"}"#.to_vec();
+        manifest.resize(MANIFEST_LIMIT as usize + 1, b' ');
+        folder.write(&manifest);
+
+        assert!(editor_extensions(&folder.0).is_err());
+    }
+
+    #[test]
+    fn editor_inventory_still_rejects_invalid_json() {
+        let folder = Folder::new();
+        folder.write(br#"{"publisher":"synthetic","name":"large""#);
+
+        assert!(editor_extensions(&folder.0).is_err());
+    }
+
+    /// Diagnóstico solicitado pelo operador: sem saída do inventário nem envio à API.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "lê o inventário real; executar somente sob solicitação do operador"]
+    fn this_machine_yields_a_complete_inventory() {
+        let snapshot = WindowsSnapshot.capture().unwrap();
+        assert!(!snapshot.computer_id_hash.is_empty());
+        assert!(!snapshot.hostname.is_empty());
+        assert!(!snapshot.windows_user.is_empty());
+    }
+
     #[test]
     fn proxy_inventory_never_forwards_embedded_credentials_or_url_tokens() {
         let mut proxy = argos_common::ProxyInfo {

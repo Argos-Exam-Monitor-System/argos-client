@@ -44,6 +44,9 @@ impl Updates for Fetcher {
 
 /// O que a volta faz na máquina; nos testes, um registro do que foi pedido.
 pub trait Host {
+    /// Reserva exclusiva da instalação, incompatível com ingresso e retomada.
+    type InstallationGuard;
+    fn try_begin_installation(&self) -> Option<Self::InstallationGuard>;
     /// Versão gravada no registro pelo MSI; `None` sem instalação.
     fn installed_version(&self) -> Option<Version>;
     /// Alguma sessão do Windows tem prova em andamento (sinal `ArgosMonitoring`).
@@ -79,7 +82,7 @@ pub enum Outcome {
     NoRelease,
     UpToDate(Version),
     CheckFailed(FetchError),
-    /// Prova em andamento numa sessão: tenta de novo no próximo login.
+    /// Prova, ingresso/retomada reservados ou trava indisponível: próximo login.
     Deferred(Version),
     DownloadFailed(Version, FetchError),
     Installed {
@@ -116,7 +119,10 @@ impl fmt::Display for Outcome {
             Self::NoRelease => write!(f, "nenhuma release com arquivo de versão"),
             Self::UpToDate(version) => write!(f, "versão {version} em dia"),
             Self::CheckFailed(error) => write!(f, "procura falhou: {error}"),
-            Self::Deferred(version) => write!(f, "versão {version} adiada: prova em andamento"),
+            Self::Deferred(version) => write!(
+                f,
+                "versão {version} adiada: prova ou reserva de instalação indisponível"
+            ),
             Self::DownloadFailed(version, error) => {
                 write!(f, "download da versão {version} falhou: {error}")
             }
@@ -189,7 +195,13 @@ async fn attempt(
         let _ = std::fs::remove_file(&part);
         return Outcome::DownloadFailed(version, FetchError::Disk);
     }
-    // O download leva tempo: uma prova pode ter começado nesse meio-tempo.
+    // A reserva é adquirida antes da última consulta e mantida até o fim da
+    // instalação. Nenhum cliente pode iniciar ingresso/retomada nesse intervalo.
+    let Some(installation) = host.try_begin_installation() else {
+        let _ = std::fs::remove_file(&msi);
+        return Outcome::Deferred(version);
+    };
+    // Conserva o sinal anterior também para clientes de versões antigas.
     if host.exam_in_progress() {
         let _ = std::fs::remove_file(&msi);
         return Outcome::Deferred(version);
@@ -207,6 +219,12 @@ async fn attempt(
     }
     // O MSI grava a versão no registro: é ela que diz se a instalação valeu.
     let after = host.installed_version();
+    // Outro login pode ter aberto um cliente enquanto a instalação corria. Ele
+    // ainda não pode ingressar, pois a reserva segue exclusiva. Fechá-lo garante
+    // que a reabertura use o executável recém-instalado, sem perder a partida
+    // entre a saída de um cliente bloqueado e a enumeração de `open_clients`.
+    host.close_clients();
+    drop(installation);
     host.open_clients();
     let _ = std::fs::remove_file(&msi);
     match code {
@@ -264,6 +282,8 @@ mod tests {
     /// Máquina falsa: registra o que a volta pediu, na ordem.
     #[derive(Default)]
     struct FakeHost {
+        coordination: Option<PathBuf>,
+        before_close: Option<Box<dyn FnOnce()>>,
         installed: Option<Version>,
         /// Respostas sucessivas de "há prova em andamento?".
         exams: std::cell::RefCell<Vec<bool>>,
@@ -275,6 +295,16 @@ mod tests {
     }
 
     impl Host for FakeHost {
+        type InstallationGuard = Option<argos_common::update::coordination::UpdateLease>;
+        fn try_begin_installation(&self) -> Option<Self::InstallationGuard> {
+            match &self.coordination {
+                Some(path) => argos_common::update::coordination::UpdateLease::installer(path)
+                    .ok()
+                    .flatten()
+                    .map(Some),
+                None => Some(None),
+            }
+        }
         fn installed_version(&self) -> Option<Version> {
             self.installed
         }
@@ -287,9 +317,20 @@ mod tests {
             }
         }
         fn close_clients(&mut self) {
+            if let Some(before_close) = self.before_close.take() {
+                before_close();
+            }
             self.calls.push("fechar".into());
         }
         fn install(&mut self, msi: &Path) -> Option<u32> {
+            if let Some(path) = &self.coordination {
+                assert!(
+                    argos_common::update::coordination::UpdateLease::client(path)
+                        .unwrap()
+                        .is_none(),
+                    "a reserva continua exclusiva durante toda tentativa de instalação"
+                );
+            }
             assert!(msi.exists(), "o MSI conferido está no lugar");
             let code = if self.codes.is_empty() {
                 0
@@ -303,6 +344,14 @@ mod tests {
             Some(code)
         }
         fn open_clients(&mut self) {
+            if let Some(path) = &self.coordination {
+                assert!(
+                    argos_common::update::coordination::UpdateLease::client(path)
+                        .unwrap()
+                        .is_some(),
+                    "o cliente reaberto já pode reservar sua próxima prova"
+                );
+            }
             self.calls.push("abrir".into());
         }
         fn set_not_installed(&mut self, version: Option<&str>) {
@@ -362,7 +411,7 @@ mod tests {
                 reboot: true
             }
         );
-        assert_eq!(host.calls, ["fechar", "instalar 3010", "abrir"]);
+        assert_eq!(host.calls, ["fechar", "instalar 3010", "fechar", "abrir"]);
         assert_eq!(host.notice, None);
         // Sobra só o log: nem o MSI velho nem o novo ficam na pasta.
         let left: Vec<_> = std::fs::read_dir(&dir)
@@ -452,7 +501,7 @@ mod tests {
                 code: Some(1603)
             }
         );
-        assert_eq!(host.calls, ["fechar", "instalar 1603", "abrir"]);
+        assert_eq!(host.calls, ["fechar", "instalar 1603", "fechar", "abrir"]);
         assert_eq!(host.notice.as_deref(), Some("0.2.0"));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
@@ -472,7 +521,7 @@ mod tests {
         assert!(matches!(outcome, Outcome::Installed { reboot: false, .. }));
         assert_eq!(
             host.calls,
-            ["fechar", "instalar 1618", "instalar 0", "abrir"]
+            ["fechar", "instalar 1618", "instalar 0", "fechar", "abrir"]
         );
 
         let mut host = host_with_codes(vec![INSTALL_BUSY; 3]);
@@ -485,6 +534,102 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_client_reserving_during_download_prevents_closing_and_installation() {
+        use argos_common::update::coordination::UpdateLease;
+        use std::sync::{Arc, Barrier};
+
+        struct DuringDownload {
+            start: Arc<Barrier>,
+            ready: Arc<Barrier>,
+        }
+        impl Updates for DuringDownload {
+            async fn manifest(&self) -> Result<Option<Manifest>, FetchError> {
+                Ok(Some(manifest("0.2.0")))
+            }
+            async fn msi(&self, _: &Manifest, path: &Path) -> Result<(), FetchError> {
+                std::fs::write(path, b"msi").unwrap();
+                self.start.wait();
+                self.ready.wait();
+                Ok(())
+            }
+        }
+
+        let dir = dir("client-wins");
+        let path = dir.join("update.lock");
+        std::fs::File::create(&path).unwrap();
+        let start = Arc::new(Barrier::new(2));
+        let ready = Arc::new(Barrier::new(2));
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let worker = {
+            let (path, start, ready) = (path.clone(), Arc::clone(&start), Arc::clone(&ready));
+            std::thread::spawn(move || {
+                start.wait();
+                let _proof = UpdateLease::client(&path).unwrap().unwrap();
+                ready.wait();
+                let _ = released.recv();
+            })
+        };
+        let mut host = host(Version::new(0, 1, 0));
+        host.coordination = Some(path.clone());
+        // Nenhuma varredura publicou o sinal antigo: quem garante é a reserva real.
+        let outcome = update(&DuringDownload { start, ready }, &mut host, &dir, NOW).await;
+        assert_eq!(outcome, Outcome::Deferred(Version::new(0, 2, 0)));
+        assert!(host.calls.is_empty());
+        assert_eq!(host.notice.as_deref(), Some("0.2.0"));
+        drop(release);
+        worker.join().unwrap();
+        assert!(UpdateLease::installer(&path).unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn installation_excludes_a_client_starting_between_the_last_check_and_close() {
+        use argos_common::update::coordination::UpdateLease;
+
+        let dir = dir("installer-wins");
+        let path = dir.join("update.lock");
+        std::fs::File::create(&path).unwrap();
+        for codes in [vec![INSTALL_BUSY, 0], vec![1603]] {
+            let mut host = host(Version::new(0, 1, 0));
+            host.coordination = Some(path.clone());
+            host.codes = codes;
+            let other_session = path.clone();
+            host.before_close = Some(Box::new(move || {
+                // O mesmo ponto da sonda que reproduziu a falha, numa outra thread.
+                assert!(
+                    std::thread::spawn(move || {
+                        UpdateLease::client(&other_session).unwrap().is_none()
+                    })
+                    .join()
+                    .unwrap()
+                );
+            }));
+            let outcome = update(&found("0.2.0"), &mut host, &dir, NOW).await;
+            assert!(matches!(
+                outcome,
+                Outcome::Installed { .. } | Outcome::InstallFailed { .. }
+            ));
+            assert_eq!(host.calls.first().map(String::as_str), Some("fechar"));
+            assert_eq!(host.calls.last().map(String::as_str), Some("abrir"));
+            // Sucesso, falha e 1618 não deixam a trava presa depois da volta.
+            assert!(UpdateLease::client(&path).unwrap().is_some());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_coordination_file_defers_without_closing_any_client() {
+        let dir = dir("missing-coordination");
+        let mut host = host(Version::new(0, 1, 0));
+        host.coordination = Some(dir.join("missing.lock"));
+        let outcome = update(&found("0.2.0"), &mut host, &dir, NOW).await;
+        assert_eq!(outcome, Outcome::Deferred(Version::new(0, 2, 0)));
+        assert!(host.calls.is_empty());
+        assert!(!dir.join("missing.lock").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -520,7 +665,10 @@ mod tests {
             .to_string(),
         ];
         assert_eq!(lines[0], "procura falhou: a origem respondeu 503");
-        assert_eq!(lines[1], "versão 0.2.0 adiada: prova em andamento");
+        assert_eq!(
+            lines[1],
+            "versão 0.2.0 adiada: prova ou reserva de instalação indisponível"
+        );
         assert_eq!(
             lines[2],
             "instalação da versão 0.2.0 falhou: msiexec não abriu"
