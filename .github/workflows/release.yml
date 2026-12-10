@@ -1,0 +1,124 @@
+# Release do cliente (SPEC-015, D-04 e P-18).
+# Roda quando uma release vX.Y.Z é publicada no GitHub. Confere a tag com a versão do
+# workspace, gera o MSI, o arquivo de versão argos-update.json e a assinatura dele, e
+# anexa os três à release. Os clientes instalados procuram em releases/latest.
+#
+# A chave privada fica no segredo ARGOS_UPDATE_SIGNING_KEY; a pública, no código
+# (crates/argos-common/src/update_public_key.txt). Veja o README, "Atualização automática".
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  publish:
+    name: MSI e arquivo de versão
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Baixar o código da tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Instalar o Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Conferir a tag com a versão do workspace
+        id: version
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'argos-client').version
+          if ("v$version" -ne $env:TAG) {
+            throw "A tag $env:TAG não é a versão do workspace (v$version)."
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Conferir que o código tem a chave pública
+        shell: bash
+        run: |
+          if grep -q 'SEM-CHAVE' crates/argos-common/src/update_public_key.txt; then
+            echo "::error::Sem chave pública da atualização no código; veja o README, Atualização automática."
+            exit 1
+          fi
+
+      - name: Compilar o cliente e o atualizador (release)
+        run: cargo build --release --locked -p argos-client -p argos-update
+
+      - name: Instalar o WiX Toolset 7.0.1
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 7.0.1
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      # Licença OSMF do WiX: taxa só para uso com receita (SPEC-015, L-07).
+      - name: Aceitar a licença do WiX
+        run: wix eula accept wix7
+
+      - name: Gerar e conferir o MSI
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ./installer/build-msi.ps1 -Version $env:VERSION -Output "target/msi/argos-client-$env:VERSION.msi"
+          ./installer/check-msi.ps1 -Version $env:VERSION -Msi "target/msi/argos-client-$env:VERSION.msi"
+
+      # O arquivo de versão é assinado com ECDSA P-256 e SHA-256, em DER (P-18). Antes, a
+      # chave do segredo precisa ser a mesma do código, senão nenhum cliente aceitaria.
+      - name: Gerar e assinar o arquivo de versão
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.ARGOS_UPDATE_SIGNING_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::Falta o segredo ARGOS_UPDATE_SIGNING_KEY."
+            exit 1
+          fi
+          work="$RUNNER_TEMP/assinatura"
+          mkdir -p "$work"
+          key="$work/chave.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          embedded=$(tr -d '\r\n' < crates/argos-common/src/update_public_key.txt)
+          derived=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 65 | base64 -w0)
+          if [ "$embedded" != "$derived" ]; then
+            echo "::error::A chave do segredo não corresponde à chave pública do código."
+            exit 1
+          fi
+          name="argos-client-$VERSION.msi"
+          msi="target/msi/$name"
+          sha=$(sha256sum "$msi" | cut -d' ' -f1)
+          size=$(stat -c %s "$msi")
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
+          printf '{"version":"%s","msi_url":"%s","sha256":"%s","size":%s}' \
+            "$VERSION" "$url" "$sha" "$size" > target/msi/argos-update.json
+          openssl dgst -sha256 -sign "$key" -out target/msi/argos-update.json.sig target/msi/argos-update.json
+          openssl pkey -in "$key" -pubout -out "$work/publica.pem"
+          openssl dgst -sha256 -verify "$work/publica.pem" \
+            -signature target/msi/argos-update.json.sig target/msi/argos-update.json
+
+      - name: Anexar à release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release upload "$TAG" --clobber \
+            "target/msi/argos-client-$VERSION.msi" \
+            target/msi/argos-update.json \
+            target/msi/argos-update.json.sig

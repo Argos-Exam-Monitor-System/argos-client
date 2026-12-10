@@ -18,11 +18,6 @@ use oauth2::{
 };
 use serde::Deserialize;
 
-/// Emissor do Keycloak local, igual ao `application-local.yml` do backend, para o `iss`
-/// do token bater com o que a API espera. Outro ambiente troca pela variável abaixo.
-pub const DEFAULT_ISSUER: &str = "http://localhost:8081/realms/argos-dev";
-/// Variável de ambiente que troca o emissor (por exemplo, o realm `argos` de produção).
-pub const ISSUER_ENV: &str = "ARGOS_KEYCLOAK_ISSUER";
 /// Client público do realm usado pelo cliente (T02).
 pub const CLIENT_ID: &str = "argos-client";
 /// Caminho do servidor local que recebe o retorno do login.
@@ -70,11 +65,6 @@ impl LoginConfig {
             ))?)
             .set_redirect_uri(RedirectUrl::new(redirect.to_string())?);
         Ok(Self { client })
-    }
-
-    /// Emissor da variável `ARGOS_KEYCLOAK_ISSUER`, ou o local.
-    pub fn issuer_from_env() -> String {
-        std::env::var(ISSUER_ENV).unwrap_or_else(|_| DEFAULT_ISSUER.to_string())
     }
 
     /// Começa um login: gera o `state` e o PKCE e devolve a URL para abrir no navegador.

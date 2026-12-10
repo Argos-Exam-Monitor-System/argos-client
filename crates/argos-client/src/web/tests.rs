@@ -464,6 +464,41 @@ async fn missing_agent_never_creates_a_fake_waiting_enrollment() {
 }
 
 #[tokio::test]
+async fn a_pending_update_blocks_the_enrollment_and_says_why() {
+    use argos_client::update::{PENDING_MESSAGE, UpdateGate, UpdateState};
+    use argos_common::update::Version;
+    let (app, client) = start().await;
+    let gate = Arc::new(UpdateGate::checking());
+    gate.set(UpdateState::Pending(Version::new(9, 9, 9)));
+    app.set_update_gate(Arc::clone(&gate));
+    app.force_signed_in();
+    let browser = Browser::open(&app, &client).await;
+    browser.post("aviso", "resposta=aceito").await;
+
+    // A página do código já avisa, antes de o aluno digitar.
+    let page = browser.get("codigo").await.text().await.unwrap();
+    assert!(page.contains("O ARGOS está sendo atualizado"));
+    let response = browser.post("codigo", "codigo=K7M2QX").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.text().await.unwrap().contains(PENDING_MESSAGE));
+    assert_eq!(app.snapshot().phase(), Phase::Code);
+
+    // Sem conseguir procurar, o ingresso segue (P-20): aqui ele para na falta do agente.
+    gate.set(UpdateState::Unavailable);
+    let page = browser.get("codigo").await.text().await.unwrap();
+    assert!(!page.contains("O ARGOS está sendo atualizado"));
+    let response = browser.post("codigo", "codigo=K7M2QX").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("O serviço do cliente não está disponível")
+    );
+}
+
+#[tokio::test]
 async fn unknown_notice_answer_is_a_bad_request() {
     let (app, client) = start().await;
     app.force_signed_in();

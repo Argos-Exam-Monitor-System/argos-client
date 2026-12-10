@@ -154,7 +154,12 @@ async fn show_code(State(app): State<Arc<App>>) -> Response {
         drop(inner);
         return app.go("");
     }
-    app.page(&inner, |ctx| pages::code(ctx, "", None))
+    // Com a versão nova já encontrada, avisa antes de o aluno digitar o código (D-04).
+    let gate = app.update_gate();
+    let message = gate
+        .blocks_enrollment(gate.current())
+        .then_some(argos_client::update::PENDING_MESSAGE);
+    app.page(&inner, |ctx| pages::code(ctx, "", message))
         .into_response()
 }
 
@@ -207,6 +212,11 @@ async fn submit_code(State(app): State<Arc<App>>, Form(form): Form<CodeForm>) ->
     // a guarda libera o ingresso mesmo assim, em vez de deixá-lo travado até reiniciar.
     let enrolling = EnrollingGuard(Arc::clone(&app));
     let result=async{
+        // Atualização pendente trava o ingresso; a procura que não termina, não (D-04, P-20).
+        let gate=app.update_gate();
+        if gate.blocks_enrollment(gate.settled(argos_client::update::CHECK_TIMEOUT).await){
+            return Err(argos_client::update::PENDING_MESSAGE);
+        }
         let backend=app.backend().ok_or("O serviço do cliente não está disponível. Confira a configuração e tente novamente.")?;
         let owner=backend.agent.owner_key().map_err(|_|"Entre novamente antes de solicitar o ingresso.")?;
         let snapshot=tokio::task::spawn_blocking(move||backend.snapshot.capture()).await.map_err(|_|"Não foi possível obter a situação inicial do computador.")?

@@ -336,6 +336,10 @@ mod delivery_one {
         let mut f = Fixture::new().await;
         f.authorize().await;
         f.restart();
+        // Com ou sem rede, a prova pode voltar: o sinal para o atualizador vale desde já.
+        assert!(f.agent().has_resumable(USER).await);
+        assert!(!f.agent().has_resumable("other-user").await);
+        assert!(!f.agent().has_resumable("").await);
         // Com a API ao alcance, o aluno entra de novo e o heartbeat decide.
         assert!(!f.agent().resume_offline(USER).await.unwrap());
         f.restart();
@@ -367,6 +371,7 @@ mod delivery_one {
         f.agent().heartbeat().await.unwrap();
         f.restart();
         f.gate.set_online(false);
+        assert!(!f.agent().has_resumable(USER).await);
         assert!(!f.agent().resume_offline(USER).await.unwrap());
 
         let mut f = Fixture::new().await;
@@ -374,6 +379,7 @@ mod delivery_one {
         f.agent().leave().await.unwrap();
         f.restart();
         f.gate.set_online(false);
+        assert!(!f.agent().has_resumable(USER).await);
         assert!(!f.agent().resume_offline(USER).await.unwrap());
     }
 

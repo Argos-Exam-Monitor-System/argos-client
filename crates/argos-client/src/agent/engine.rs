@@ -774,6 +774,22 @@ impl Agent {
         }
         Ok(())
     }
+    /// Há prova deste usuário do Windows que pode voltar depois de um reinício, com ou
+    /// sem rede. Enquanto ela vale, o cliente mantém o sinal de prova em andamento desde
+    /// a abertura, para o atualizador não instalar antes de o aluno entrar de novo
+    /// (SPEC-015, P-22).
+    pub async fn has_resumable(&self, windows_user: &str) -> bool {
+        if windows_user.is_empty() {
+            return false;
+        }
+        let state = self.state.lock().await;
+        state
+            .queue
+            .latest_for_windows_user(self.api.origin(), windows_user)
+            .ok()
+            .flatten()
+            .is_some_and(|ctx| ctx.resumable_at(Utc::now()))
+    }
     /// Retomada sem rede depois de um reinício (SPEC-015, 7.1, P-04). Sem login nesta
     /// execução e sem conseguir falar com a API, volta a coletar a conexão gravada do
     /// usuário do Windows, com o relógio do computador, se ela permitir. Os eventos

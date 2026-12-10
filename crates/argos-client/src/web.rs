@@ -37,6 +37,7 @@ use tokio::net::TcpListener;
 use crate::login::{CALLBACK_PATH, Http, Identity, LoginConfig, LoginError, PendingLogin, Tokens};
 use crate::service_link::ServiceLink;
 use crate::session::{ClientState, Phase};
+use argos_client::update::UpdateGate;
 pub use launch::Target;
 use launch::{LAUNCH_PREFIX, Launch, open_launch};
 use pages::PageContext;
@@ -84,6 +85,8 @@ pub struct App {
     link: Arc<dyn ServiceLink>,
     inner: Mutex<Inner>,
     backend: Mutex<Option<Backend>>,
+    /// Procura de atualização do login: com versão nova pendente, o ingresso espera (D-04).
+    update: Mutex<Arc<UpdateGate>>,
 }
 #[derive(Clone)]
 pub(super) struct Backend {
@@ -123,6 +126,7 @@ impl App {
             link,
             inner: Mutex::new(Inner::default()),
             backend: Mutex::new(None),
+            update: Mutex::new(Arc::new(UpdateGate::up_to_date())),
         }))
     }
     /// Cópia do estado atual, para a bandeja escolher o ícone e o menu.
@@ -136,6 +140,13 @@ impl App {
     ) {
         *self.backend.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(Backend { agent, snapshot });
+    }
+    /// Troca a procura de atualização; sem chamar, o ingresso nunca espera atualização.
+    pub fn set_update_gate(&self, gate: Arc<UpdateGate>) {
+        *self.update.lock().unwrap_or_else(PoisonError::into_inner) = gate;
+    }
+    pub(super) fn update_gate(&self) -> Arc<UpdateGate> {
+        Arc::clone(&self.update.lock().unwrap_or_else(PoisonError::into_inner))
     }
     pub(super) fn backend(&self) -> Option<Backend> {
         self.backend

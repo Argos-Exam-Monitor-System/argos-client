@@ -113,6 +113,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "argos-update"
+version = "0.1.0"
+dependencies = [
+ "argos-common",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "p256",
+ "reqwest",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "askama"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

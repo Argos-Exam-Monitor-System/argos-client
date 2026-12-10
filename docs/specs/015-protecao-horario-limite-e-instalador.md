@@ -7,14 +7,14 @@
 | Identificador | SPEC-015 |
 | Repositório / issue | argos-client / [#15](https://github.com/Argos-Exam-Monitor-System/argos-client/issues/15) (T32) |
 | Tarefa | Cliente pronto para a prova: protegido, instalado pelo administrador, usado pelo aluno sem administrador e leve |
-| Tipo / status | feat / EM REVISÃO — entrega 1 implementada; entregas 2 a 4 pendentes |
-| Versão / data | 0.1 / 09/12/2026 |
+| Tipo / status | feat / EM REVISÃO — entrega 1 integrada (PR #32); entrega 2 opcional (D-03); entrega 3 preparada para PR, aguardando geração do MSI no CI; entrega 4 pendente |
+| Versão / data | 0.3 / 09/12/2026 |
 | Responsável | Murilo (@murlokfs) |
 | Dependências formais | T24 (#12) e T25 (#13) integradas em `develop`; T10 (bandeja e páginas locais). No backend, já em `develop`: `POST /participations/{id}/leave` (`PT-PD-05`) e o aceite de eventos sem HMAC com `client_restarted_offline` (`015-P-02`) |
-| Entregas | Quatro, cada uma com branch e PR próprios para `develop`, mencionando a #15 (D-01). A issue só fecha depois da quarta |
-| Branch da primeira entrega | feat/saida-limpeza-e-reinicio-offline |
+| Entregas | Quatro, cada uma com branch e PR próprios para `develop`, mencionando a #15 (D-01). A segunda ficou opcional (D-03); a issue fecha depois da terceira e da quarta |
+| Branches | Entrega 1: feat/saida-limpeza-e-reinicio-offline (PR #32). Entrega 3: feat/instalador-msi, a partir da entrega 1 |
 | Bases conferidas | cliente a7082b7; infra d843036; backend 5d99acd |
-| Aprovação | Aprovada pelo Murilo em 09/12/2026, na versão 0.1, com a resposta "ok" ao pedido de aprovação. As decisões D-01 e D-02 são dele; as propostas P-01 a P-08 e P-10 a P-15 ficam aceitas como recomendadas, e a P-09 foi substituída pela D-02 |
+| Aprovação | Aprovada pelo Murilo em 09/12/2026, na versão 0.1, com a resposta "ok" ao pedido de aprovação. As decisões D-01 e D-02 são dele; as propostas P-01 a P-08 e P-10 a P-15 ficam aceitas como recomendadas, e a P-09 foi substituída pela D-02. Na versão 0.2, também em 09/12/2026, o Murilo decidiu a D-03 (serviço opcional) e a D-04 (atualização automática) e pediu o MSI sem o serviço. As propostas P-16 a P-22 detalham essas decisões e esperam a revisão dele. Na versão 0.3, a implementação da entrega 3 acrescentou as propostas P-23 a P-27, que também esperam a revisão dele |
 
 ## 1. Contexto
 
@@ -43,8 +43,8 @@ O que falta, e é o objeto desta spec:
 Entregar o cliente pronto para a prova, em quatro partes que podem ser revisadas e testadas uma de cada vez:
 
 1. Saída da sessão, limpeza local e reinício sem rede, ainda no processo único.
-2. Divisão em serviço ARGOS e agente de tela, com a chave HMAC e a fila fora do alcance do aluno.
-3. Instalador MSI, com permissões e início automático.
+2. Divisão em serviço ARGOS e agente de tela, com a chave HMAC e a fila fora do alcance do aluno. Opcional desde a D-03.
+3. Instalador MSI, com permissões, início automático e atualização automática (D-04).
 4. Medição de CPU e memória.
 
 ## 3. Escopo
@@ -58,18 +58,23 @@ Entregar o cliente pronto para a prova, em quatro partes que podem ser revisadas
 
 Dá para testar sem instalador: o reinício é do processo, com a API fora do ar.
 
-### Entrega 2 — Serviço ARGOS e agente de tela
+### Entrega 2 — Serviço ARGOS e agente de tela (opcional, D-03)
+
+Pela D-03, o cliente segue num processo só, na conta do aluno. O desenho abaixo e o da seção 7.2 ficam registrados para quando a divisão for feita.
+
 
 - Serviço ARGOS na conta virtual `NT SERVICE\ArgosAgent`, com a chave HMAC, a fila, o heartbeat e o envio de eventos e prints.
 - A bandeja e o agente de tela na conta do aluno, falando com o serviço por um named pipe local.
 - O bloqueio contra encerrar o cliente vem do ambiente do laboratório (D-02). O cliente cuida das quedas: se o agente de tela for encerrado, suspenso ou travar sem logoff nem desligamento, o serviço grava alerta e a API mostra a desconexão.
 
-### Entrega 3 — Instalador MSI e permissões
+### Entrega 3 — Instalador MSI, permissões e atualização
 
 - MSI por máquina (WiX `perMachine`), instalado pelo administrador.
-- Serviço com início automático; bandeja aberta no login de qualquer usuário.
-- Programa em `Program Files` e fila em `C:\ProgramData\Argos`, só para a conta do serviço e os administradores.
-- Configuração de produção (endereço da API e do Keycloak) gravada pelo instalador, fora do alcance do aluno.
+- `argos-client.exe` aberto no login de qualquer usuário, sem serviço (D-03).
+- Programa em `Program Files`; fila na conta de cada aluno, em `%LOCALAPPDATA%\Argos` (P-17).
+- Configuração de produção (endereço da API e do Keycloak) gravada pelo instalador em `HKLM`, fora do alcance do aluno. Com o cliente instalado, as variáveis de ambiente não valem (P-16).
+- Atualização automática (D-04): o `argos-update.exe`, rodado como SYSTEM por uma tarefa agendada no login, baixa a versão nova das GitHub Releases, confere a assinatura e instala. O cliente não deixa entrar numa sessão com atualização pendente.
+- Workflow de release que gera o MSI, assina o arquivo de versão e anexa os dois à release.
 
 ### Entrega 4 — Medições
 
@@ -80,9 +85,10 @@ Dá para testar sem instalador: o reinício é do processo, com a API fora do ar
 
 - Saída de participante com pedido ainda pendente: segue em aberto no registro de decisões. O menu só aparece para participação aprovada.
 - Troca de usuário do Windows, troca de rede e proxy (`CLI-009-D-06`).
-- Bloqueio aplicado pelo próprio cliente no processo do aluno (D-02, V-04): quem impede o usuário comum de encerrar o cliente é o ambiente do laboratório. O serviço, em outra conta, já fica fora do alcance do aluno.
+- Bloqueio aplicado pelo próprio cliente no processo do aluno (D-02, V-04): quem impede o usuário comum de encerrar o cliente é o ambiente do laboratório. Com a entrega 2, o serviço, em outra conta, fica fora do alcance do aluno.
+- Reabrir o cliente quando ele for encerrado: depende da entrega 2 e de um serviço como SYSTEM ou do Agendador de Tarefas. Adiado pelo Murilo em 09/12 (D-03).
+- Atualizar o cliente durante uma prova: a atualização espera a prova acabar (P-22).
 - Assinatura digital (certificado) do executável e do MSI.
-- Atualização automática do cliente.
 - Mudanças na API: nenhuma prevista.
 
 ## 5. Rastreabilidade
@@ -94,21 +100,23 @@ Dá para testar sem instalador: o reinício é do processo, com a API fora do ar
 | CT-031 · Retorno após reinício do computador (lógica; reboot real na 3) | 1 e 3 |
 | CT-100 · Horário-limite alterado com o cliente offline | 1 |
 | NFR-03 · Limite temporal da coleta; NFR-24 · Horário-limite | 1 |
-| CT-050, CT-101, CT-102 · Encerrar pelo Gerenciador de Tarefas, `taskkill /f`, `Stop-Process -Force` | 2: o serviço resiste; no agente de tela, o bloqueio vem do ambiente do laboratório (D-02) e o cliente gera alerta. Conferido com o MSI na 3 |
-| CT-103 · Suspender o processo | 2: no agente de tela, o bloqueio vem do ambiente do laboratório (D-02); o cliente sinaliza a suspensão |
-| CT-088 · Leitura, escrita de memória e injeção de código; NFR-18 · Proteção do processo | 2: a chave HMAC e a fila ficam no serviço, fora do alcance; no agente de tela, a proteção vem do ambiente do laboratório (D-02) |
-| CT-104 · Logoff, reinício ou desligamento | 2 e 3 |
+| CT-050, CT-101, CT-102 · Encerrar pelo Gerenciador de Tarefas, `taskkill /f`, `Stop-Process -Force` | Ambiente do laboratório (D-02). Sem a entrega 2 (D-03), o encerramento aparece como desconexão em 15 s; com ela, também como alerta do serviço |
+| CT-103 · Suspender o processo | Ambiente do laboratório (D-02). A suspensão aparece como desconexão em 15 s |
+| CT-088 · Leitura, escrita de memória e injeção de código; NFR-18 · Proteção do processo | Ambiente do laboratório (D-02). Sem a entrega 2 (D-03), a chave HMAC e a fila ficam na conta do aluno (L-01) |
+| CT-104 · Logoff, reinício ou desligamento | 3 |
 | CT-020 · Cliente inicia com o login do Windows | 3 |
 | CT-090 · Trocar o executável; NFR-33 · Sem privilégios de administrador | 3 |
+| Atualização automática (D-04, fora do plano de testes) | 3 |
 | LOAD-005, LOAD-006, NFR-05 | 4 |
 
 ## 6. Regras de negócio
 
 - **RN-A.** Coleta só no período autorizado (RNF-03), inclusive na retomada sem rede.
-- **RN-B.** A chave HMAC só existe na memória do serviço. O processo do aluno nunca a recebe (`PT-PD-06` arquitetura).
+- **RN-B.** A chave HMAC só existe em memória, nunca em disco (RNF-21). Com a entrega 2, fica só no serviço, e o processo do aluno nunca a recebe (`PT-PD-06` arquitetura). Sem ela (D-03), fica no processo do aluno, protegido pelo ambiente do laboratório (D-02).
 - **RN-C.** "Sair da sessão" só para o monitoramento depois de a API confirmar. Sem rede, o monitoramento continua (`PT-PD-05`).
 - **RN-D.** A limpeza só apaga o que a API confirmou, e só depois do fim (RNF-27).
-- **RN-E.** Toda interrupção do cliente chega ao professor: como alerta do serviço ou como desconexão na API em 15 s (RNF-18, RNF-31).
+- **RN-E.** Toda interrupção do cliente chega ao professor: como desconexão na API em 15 s e, com a entrega 2, também como alerta do serviço (RNF-18, RNF-31).
+- **RN-F.** Ninguém entra numa sessão com atualização pendente, e uma prova em andamento nunca é interrompida por atualização (D-04).
 
 ## 7. Requisitos técnicos
 
@@ -153,7 +161,7 @@ Dá para testar sem instalador: o reinício é do processo, com a API fora do ar
 - Prazo estendido sem rede: o cliente para no prazo antigo e retoma quando a rede volta.
 - Prazo antecipado sem rede: o cliente coleta até o prazo antigo, e a API recusa o que ocorreu depois do fim.
 
-### 7.2 Entrega 2
+### 7.2 Entrega 2 (opcional, D-03)
 
 **Dois executáveis no mesmo pacote (P-05):**
 - `argos-service.exe`: o serviço do Windows, na conta virtual `NT SERVICE\ArgosAgent`. Guarda o núcleo da T24 e da T25 (fila, chave HMAC, heartbeat, envio de eventos e prints) e o servidor do pipe. Usa só a crate `windows` (`Win32_System_Services`), sem dependência nova.
@@ -202,18 +210,58 @@ Se essas medidas não bastarem, a reserva é abrir o agente como SYSTEM, por um 
 
 ### 7.3 Entrega 3
 
-**Conteúdo do MSI (P-11):**
-- Por máquina, com atualização que substitui a versão anterior.
-- `C:\Program Files\ARGOS\` com os dois executáveis. O usuário comum só lê e executa (CT-090).
-- **Serviço:** `ArgosAgent`, início automático, conta `NT SERVICE\ArgosAgent`. Reinicia sozinho se cair.
-- **Fila:** `C:\ProgramData\Argos\`, com controle total só para o SYSTEM, os administradores e `NT SERVICE\ArgosAgent`. Usuário comum sem acesso.
-- **Início no login:** `HKLM\...\Run` abre o `argos-client.exe` no login de qualquer usuário (CT-020, RF-16).
-- **Configuração de produção:** em `HKLM\SOFTWARE\Argos`, gravada a partir de propriedades do instalador (P-12), por exemplo `msiexec /i argos.msi API_URL=... KEYCLOAK_ISSUER=...`.
-- **Desinstalação:** para e remove o serviço, a entrada de início e a pasta `C:\ProgramData\Argos` (P-13).
+**Conteúdo do MSI:**
+- Por máquina (`perMachine`). Uma versão nova substitui a anterior; versão mais antiga não instala por cima.
+- `C:\Program Files\ARGOS\` com `argos-client.exe` e `argos-update.exe`. O usuário comum só lê e executa (CT-090).
+- **Início no login:** `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` abre o `argos-client.exe` no login de qualquer usuário (CT-020, RF-16).
+- **Configuração de produção (P-12, P-16):** `HKLM\SOFTWARE\Argos`, com `ApiBaseUrl`, `KeycloakIssuer` e `Version`, a versão instalada, gravados das propriedades `API_URL` e `KEYCLOAK_ISSUER` (`msiexec /i argos.msi API_URL=... KEYCLOAK_ISSUER=...`). Sem as duas, a instalação para com uma mensagem. `UPDATE_URL` é opcional e troca o endereço do arquivo de versão, por exemplo por um espelho do laboratório.
+- **Fila (P-17):** `%LOCALAPPDATA%\Argos`, na conta de cada aluno.
+- **Atualização (D-04):** pasta `C:\ProgramData\Argos\Atualizacoes`, só para o SYSTEM e os administradores, e a tarefa agendada `\ARGOS\Atualizar`. O próprio `argos-update.exe`, chamado pelo MSI como SYSTEM, prepara a pasta e registra a tarefa (`--instalar-tarefa`); na desinstalação, apaga as duas (`--remover`) (P-26).
+- **Desinstalação (P-13, ajustada pela P-21):** remove o programa, a entrada de início, a configuração, a tarefa e `C:\ProgramData\Argos`. As filas ficam nos perfis dos alunos, que o MSI não alcança; a limpeza da entrega 1 já as esvazia depois de cada prova.
+
+**Modo instalado e modo de desenvolvimento (P-16):**
+- Com `HKLM\SOFTWARE\Argos` presente, o cliente está instalado. Ele lê só o registro e ignora `ARGOS_API_BASE_URL`, `ARGOS_KEYCLOAK_ISSUER`, `ARGOS_EVIDENCE_BASE_URL` e `ARGOS_STATE_DIR`: o aluno poderia criar essas variáveis para apontar o cliente para uma API falsa.
+- Sem a chave, vale o modo de desenvolvimento de hoje, com as variáveis de ambiente.
+
+**Atualização automática (D-04):**
+- **Release (P-18):**
+  - um workflow roda quando a release `vX.Y.Z` é publicada no GitHub e confere que a tag é a versão do workspace;
+  - ele compila, gera o MSI e o arquivo de versão `argos-update.json`, com `version`, `msi_url`, `sha256` e `size`;
+  - assina o arquivo com ECDSA P-256 e anexa o MSI, o arquivo e a assinatura (`argos-update.json.sig`) à release;
+  - a chave privada fica num segredo do GitHub (`ARGOS_UPDATE_SIGNING_KEY`), criado pelo Murilo; a pública vai no código.
+- **Onde procurar:** `https://github.com/Argos-Exam-Monitor-System/argos-client/releases/latest/download/argos-update.json` e a assinatura ao lado, ou o `UPDATE_URL` do MSI.
+- **Conferência (P-19), igual no cliente e no atualizador:**
+  - assinatura válida com a chave pública embutida;
+  - `version` maior que a instalada: a do próprio executável, no cliente, e a do valor `Version` do registro, no atualizador;
+  - `msi_url` em `https`;
+  - depois do download, tamanho e SHA-256 iguais aos do arquivo de versão.
+
+  Qualquer falha descarta a atualização.
+- **No login, o cliente (`argos-client.exe`, na conta do aluno):**
+  - procura a versão nova antes de liberar o ingresso;
+  - com atualização pendente, a página do código diz "O ARGOS está sendo atualizado. Aguarde alguns instantes." e não deixa entrar numa sessão;
+  - se não conseguir procurar (sem rede, GitHub fora), libera o ingresso (P-20): uma falha do GitHub não pode impedir uma prova;
+  - libera também quando o atualizador avisa, pelo valor `UpdateNotInstalled` em `HKLM\SOFTWARE\Argos`, que terminou a volta sem instalar; sem o aviso, libera 10 minutos depois de achar a versão nova (P-23);
+  - uma prova já em andamento, como no retorno depois de um reinício (RF-22), nunca é bloqueada nem interrompida;
+  - enquanto monitora, mantém aberto o objeto `Local\ArgosMonitoring`, para o atualizador saber que há prova em andamento. Se ao abrir há uma prova deste usuário do Windows que pode voltar, o objeto fica aberto desde a abertura (P-24).
+- **No login, o atualizador (`argos-update.exe`, SYSTEM, tarefa `\ARGOS\Atualizar` com gatilho no logon de qualquer usuário, P-22):**
+  1. apaga o aviso `UpdateNotInstalled` da volta anterior e confere a pasta `C:\ProgramData\Argos\Atualizacoes` (P-25);
+  2. procura e confere a versão nova, como o cliente, comparando com o `Version` do registro;
+  3. se alguma sessão do Windows tem o `ArgosMonitoring` aberto, não baixa nem instala;
+  4. baixa o MSI para a pasta e confere tamanho e SHA-256; confere de novo a prova em andamento, que pode ter começado durante o download;
+  5. fecha o `argos-client.exe` instalado em todas as sessões e roda `msiexec /i ... /qn /norestart`, sem o Restart Manager. Se outra instalação está em andamento (`1618`), tenta de novo até 3 vezes, a cada 20 s (P-27);
+  6. reabre o cliente em cada sessão com usuário em que ele não está aberto, como o usuário dela (P-27);
+  7. sem instalar a versão nova, grava `UpdateNotInstalled` e tenta de novo no próximo login (P-23);
+  8. registra só versões, códigos e motivos, num log na mesma pasta.
+
+  Uma volta por vez na máquina, mesmo com vários logins juntos.
+
+  O próprio `argos-update.exe` está em uso durante a instalação. O Windows Installer troca esse arquivo no próximo reinício, e o código `3010` conta como sucesso. Como o atualizador compara com o `Version` do registro, que o MSI grava na hora, ele não instala de novo a mesma versão.
+- Se o MSI falhar, o Windows Installer volta à versão anterior, e o cliente antigo é reaberto.
 
 **Ferramenta (P-14):**
-- WiX Toolset, já escolhido na `0312-MSI`, com versão fixa.
-- O CI gera o MSI em cada PR e o publica como artefato.
+- WiX Toolset 7.0.1, com versão fixa, instalado no job do CI como ferramenta do .NET. A licença do WiX (OSMF EULA) cobra taxa só de uso com receita (L-07).
+- O CI gera o MSI em cada PR e o publica como artefato; a release usa o mesmo projeto.
 - A instalação de verdade precisa de administrador e de uma máquina de teste: fica com o Murilo.
 
 ### 7.4 Entrega 4
@@ -236,6 +284,7 @@ As medições rodam numa máquina parecida com a do laboratório, pelo Murilo. O
 - O token do Keycloak vai da bandeja ao serviço pelo pipe e fica só em memória nos dois. A chave HMAC fica só no serviço.
 - Observações, prints e endereços passam pelo pipe e nunca vão para log.
 - A medição grava só números de CPU e memória.
+- O cliente e o atualizador só baixam o arquivo de versão, a assinatura e o MSI. O GitHub vê o pedido, com o endereço IP do laboratório, e nada do aluno. O log do atualizador guarda só versões, códigos e motivos. O aviso `UpdateNotInstalled` guarda só a versão.
 
 ## 8. Critérios de aceitação
 
@@ -249,16 +298,18 @@ As medições rodam numa máquina parecida com a do laboratório, pelo Murilo. O
 
   Com o relógio atrás do último horário da API, a coleta não volta.
 - **CA-04** (E1). CT-100 nas duas direções, como em 7.1.
-- **CA-05** (E2). A chave HMAC e a fila não existem no processo do aluno. O processo do serviço não pode ser encerrado, suspenso, lido, depurado nem receber código de usuário comum.
-- **CA-06** (E2). O cliente não aplica bloqueio próprio no processo do aluno (D-02). Sem a política do laboratório, uma conta comum tenta encerrar o agente de tela pelo Gerenciador de Tarefas, pelo `taskkill /f` ou pelo `Stop-Process -Force`, suspendê-lo pelo Process Explorer ou fechá-lo com `WM_QUIT`. Em todos os casos:
+- **CA-05** (E2, opcional). A chave HMAC e a fila não existem no processo do aluno. O processo do serviço não pode ser encerrado, suspenso, lido, depurado nem receber código de usuário comum.
+- **CA-06** (E2, opcional). O cliente não aplica bloqueio próprio no processo do aluno (D-02). Sem a política do laboratório, uma conta comum tenta encerrar o agente de tela pelo Gerenciador de Tarefas, pelo `taskkill /f` ou pelo `Stop-Process -Force`, suspendê-lo pelo Process Explorer ou fechá-lo com `WM_QUIT`. Em todos os casos:
   - o serviço continua rodando;
   - o alerta `screen_agent_stopped` chega à API em segundos;
   - a API mostra a desconexão.
 
   É a parte de sinalização de CT-050, CT-101, CT-102, CT-103 e CT-088. A parte "operação negada" vem do ambiente do laboratório e é conferida numa máquina configurada como a do laboratório.
-- **CA-07** (E2). Com logoff ou desligamento, não há alerta: só a desconexão, e o retorno automático no próximo login (CT-104).
-- **CA-08** (E3). O MSI instala como administrador; o aluno usa sem administrador. O cliente abre no login (CT-020), e os arquivos da instalação não podem ser trocados por usuário comum (CT-090, NFR-33).
+- **CA-07** (E2, opcional). Com logoff ou desligamento, não há alerta: só a desconexão, e o retorno automático no próximo login (CT-104).
+- **CA-08** (E3). O MSI instala como administrador, com `API_URL` e `KEYCLOAK_ISSUER`; o aluno usa sem administrador. O cliente abre no login (CT-020), e os arquivos da instalação não podem ser trocados por usuário comum (CT-090, NFR-33). Com o cliente instalado, uma variável de ambiente não troca a API.
 - **CA-09** (E3). Reinício real do computador durante a sessão: o cliente volta sozinho, sem novo código nem aprovação, e sem falso alerta de lacuna (CT-031).
+- **CA-12** (E3). Com uma release nova assinada, no login o ingresso fica bloqueado até o atualizador instalar e reabrir o cliente na versão nova. Nada é instalado com assinatura inválida, versão igual ou menor, `msi_url` sem `https`, ou MSI com tamanho ou SHA-256 diferente. Com prova em andamento, não instala.
+- **CA-13** (E3). A desinstalação remove o programa, a entrada de início, a configuração, a tarefa e `C:\ProgramData\Argos`.
 - **CA-10** (E4). LOAD-005 com média de até 2% de CPU e 150 MB, e LOAD-006 medido com e sem o cliente. Os números ficam registrados.
 - **CA-11.** Formatação, clippy e testes verdes no CI em cada entrega; na 3, o MSI também é gerado no CI.
 
@@ -270,8 +321,11 @@ As medições rodam numa máquina parecida com a do laboratório, pelo Murilo. O
 | CA-02, NFR-27 | Teste da fila: o que é apagado e o que fica; busca de um marcador sintético no arquivo e no WAL depois da limpeza | Eu |
 | CA-03, CT-031 (lógica) | Teste do agente com relógio controlado e reinício do processo com o `argos-mock` fora; ensaio contra a API real com o proxy parado (`client_restarted_offline`) | Eu |
 | CA-04, CT-100 | Teste do agente com o prazo estendido e antecipado durante a queda | Eu |
-| CA-05, CA-06, CA-07 | Testes do protocolo do pipe e do sinal de vida, inclusive o silêncio com o pipe aberto. Ensaio com o serviço no modo console, encerrando e suspendendo o agente. Os ataques com o Gerenciador de Tarefas, `taskkill`, `Stop-Process` e Process Explorer vão numa conta comum, com o MSI instalado | Eu; os ataques numa conta comum, o Murilo |
-| CA-08, CA-09, CT-020, CT-090, CT-104 | Máquina de teste com o MSI: instalação, login de conta comum, troca de arquivo, logoff e reboot durante a sessão | O Murilo |
+| CA-05, CA-06, CA-07 (entrega 2, opcional) | Testes do protocolo do pipe e do sinal de vida, inclusive o silêncio com o pipe aberto. Ensaio com o serviço no modo console, encerrando e suspendendo o agente. Os ataques com o Gerenciador de Tarefas, `taskkill`, `Stop-Process` e Process Explorer vão numa conta comum, com o MSI instalado | Eu; os ataques numa conta comum, o Murilo |
+| CA-08 (configuração) | Testes do modo instalado e do de desenvolvimento, com o registro simulado e uma variável de ambiente tentando trocar a API | Eu |
+| CA-08, CA-13 (pacote) | Conferência das tabelas do MSI gerado no CI, sem instalar: arquivos, entrada de início, registro, propriedades obrigatórias, tarefa, atualização e remoção | Eu |
+| CA-12 (conferência) | Testes do arquivo de versão (assinatura, versão, `https`, tamanho e hash), do bloqueio do ingresso e do atualizador contra um servidor local com chave de teste, com a instalação simulada | Eu |
+| CA-08, CA-09, CA-12, CA-13, CT-020, CT-090, CT-104 | Máquina de teste com o MSI: instalação, login de conta comum, troca de arquivo, logoff e reboot durante a sessão, atualização por uma release de teste e desinstalação | O Murilo |
 | CA-10 | Roteiro de medição | O Murilo |
 | CA-11 | CI | Eu |
 
@@ -280,14 +334,21 @@ As medições rodam numa máquina parecida com a do laboratório, pelo Murilo. O
 Cada entrega termina com os testes, o registro nesta spec e um PR para `develop` quando o Murilo pedir, mencionando a #15, sem assinatura minha.
 
 1. **Entrega 1:** contexto com o último horário da API; retomada sem rede; limpeza; saída na bandeja e na página; testes; ensaio contra a API real.
-2. **Entrega 2:**
+2. **Entrega 2 (opcional, D-03):**
    - interface do núcleo e as duas implementações;
    - protocolo do pipe;
    - `argos-service.exe` com o laço do serviço do Windows e o modo console para testes;
    - sinal de vida do agente;
    - presença e alerta do agente;
    - testes e ensaio.
-3. **Entrega 3:** projeto WiX, configuração por HKLM, geração no CI e roteiro de instalação para a máquina de teste, com os requisitos do ambiente do laboratório (D-02).
+3. **Entrega 3:**
+   - modo instalado, com a configuração em `HKLM` e a fila em `%LOCALAPPDATA%`;
+   - arquivo de versão e sua conferência, comuns ao cliente e ao atualizador;
+   - procura de atualização no cliente e bloqueio do ingresso;
+   - `argos-update.exe`;
+   - projeto WiX, com a tarefa e as permissões;
+   - geração do MSI no CI e workflow de release;
+   - roteiro de instalação para a máquina de teste, com os requisitos do ambiente do laboratório (D-02).
 4. **Entrega 4:** roteiro de medição e registro dos números.
 
 Ao fim de cada entrega, as decisões que afetam outros repositórios vão para `argos-infra/docs/project` em PR próprio.
@@ -300,6 +361,8 @@ Ao fim de cada entrega, as decisões que afetam outros repositórios vão para `
 | --- | --- |
 | D-01 | A T32 sai em quatro entregas, nesta ordem: saída, limpeza e reinício sem rede; serviço e agente de tela; MSI; medições. Decidido pelo Murilo em 09/12/2026 |
 | D-02 | O bloqueio contra o usuário comum encerrar o cliente vem do ambiente de implantação dos laboratórios, não do cliente. O cliente cuida das quedas: serviço em outra conta com a chave e a fila, sinal de vida do agente, alerta, desconexão e retomada (P-07, P-08). Decidido pelo Murilo em 09/12/2026 |
+| D-03 | A divisão em serviço ARGOS e agente de tela (entrega 2) fica opcional. O cliente segue num processo só, na conta do aluno, e o MSI instala esse processo, sem serviço. Reabrir o cliente quando ele for encerrado fica para quando a divisão for feita. Decidido pelo Murilo em 09/12/2026 |
+| D-04 | O cliente ganha atualização automática. Um executável separado, `argos-update.exe`, rodado como SYSTEM por uma tarefa agendada criada pelo MSI, baixa a versão nova das GitHub Releases do argos-client e instala. A procura acontece assim que o aluno entra no Windows, e o cliente só deixa entrar numa sessão se não houver atualização pendente. Decidido pelo Murilo em 09/12/2026 |
 
 ### Propostas
 
@@ -309,17 +372,29 @@ Ao fim de cada entrega, as decisões que afetam outros repositórios vão para `
 | P-02 | Pendências na saída | Os eventos precisam zerar antes do `leave`. Os prints pendentes continuam saindo depois, dentro do prazo do token, sem segurar a saída | Esperar também os prints |
 | P-03 | Limpeza | Apagar os eventos confirmados e os prints resolvidos da conexão encerrada, com `secure_delete` e o WAL esvaziado. Manter o registro da conexão e os eventos recusados | Apagar o arquivo inteiro da fila |
 | P-04 | Horário depois de reinício sem rede | Usar o relógio do computador, com as condições de 7.1. Premissa: pelo padrão do Windows, só administradores e `LOCAL SERVICE` têm o direito "Alterar a hora do sistema", então o aluno sem administrador não muda o relógio (a troca de fuso não altera o UTC). A premissa precisa ser confirmada na política do laboratório | Manter a barreira de hoje: sem rede depois do reinício, não coleta até o primeiro heartbeat (diverge da `PT-PD-06` rede) |
-| P-05 | Forma do serviço | Dois executáveis no mesmo pacote, com o serviço feito só com a crate `windows` | Um executável com `--servico`; ou a crate `windows-service`, que seria dependência nova |
-| P-06 | Pipe | Mensagens JSON com tamanho na frente, até 4 MB. Pipe criado pelo serviço como primeira instância e com permissão restrita. Conferência dos dois lados: caminho do `argos-client.exe` instalado e processo do serviço ARGOS | Só a permissão do pipe, sem conferir os processos |
-| P-07 | Presença | Heartbeat só com o agente de tela conectado: sem agente, a API mostra desconectado em 15 s | O serviço mantém o heartbeat e só grava alerta quando o agente cai |
-| P-08 | Alerta do agente que parou | `client_tampering_detected` com `reason` `screen_agent_stopped`, quando o pipe fecha ou fica 3 s sem sinal de vida, só fora de logoff e desligamento e com a coleta autorizada. O `reason` novo vai para o contrato num PR de `docs/project` | Sem alerta próprio: só a desconexão |
+| P-05 | Forma do serviço (entrega 2) | Dois executáveis no mesmo pacote, com o serviço feito só com a crate `windows` | Um executável com `--servico`; ou a crate `windows-service`, que seria dependência nova |
+| P-06 | Pipe (entrega 2) | Mensagens JSON com tamanho na frente, até 4 MB. Pipe criado pelo serviço como primeira instância e com permissão restrita. Conferência dos dois lados: caminho do `argos-client.exe` instalado e processo do serviço ARGOS | Só a permissão do pipe, sem conferir os processos |
+| P-07 | Presença (entrega 2) | Heartbeat só com o agente de tela conectado: sem agente, a API mostra desconectado em 15 s | O serviço mantém o heartbeat e só grava alerta quando o agente cai |
+| P-08 | Alerta do agente que parou (entrega 2) | `client_tampering_detected` com `reason` `screen_agent_stopped`, quando o pipe fecha ou fica 3 s sem sinal de vida, só fora de logoff e desligamento e com a coleta autorizada. O `reason` novo vai para o contrato num PR de `docs/project` | Sem alerta próprio: só a desconexão |
 | P-09 | Proteção do processo do aluno | Substituída pela D-02 | — |
 | P-10 | Modo de desenvolvimento | Manter o processo único de hoje com `ARGOS_STATE_DIR`, para desenvolver e testar sem instalar. O cliente instalado usa sempre o serviço | Exigir o serviço também no desenvolvimento |
-| P-11 | Reinício do serviço | Recuperação do Windows: reinicia o serviço na falha, em até 3 tentativas, com 5 s de espera | Sem recuperação automática |
+| P-11 | Reinício do serviço (entrega 2) | Recuperação do Windows: reinicia o serviço na falha, em até 3 tentativas, com 5 s de espera | Sem recuperação automática |
 | P-12 | Configuração de produção | Endereços da API e do Keycloak em `HKLM\SOFTWARE\Argos`, pelas propriedades do MSI. As variáveis de ambiente valem só no modo de desenvolvimento | Arquivo de configuração em `ProgramData` |
-| P-13 | Desinstalação | Remove a pasta `C:\ProgramData\Argos` com a fila (RNF-27) | Manter a fila depois de desinstalar |
+| P-13 | Desinstalação | Remove a pasta `C:\ProgramData\Argos` com a fila (RNF-27). Ajustada pela P-21 | Manter a fila depois de desinstalar |
 | P-14 | Ferramenta do MSI | WiX Toolset com versão fixa, instalado no job do CI, que gera e publica o MSI | `cargo-wix` |
 | P-15 | Medição | Contadores do Windows por PowerShell, a cada 5 s, os dois processos somados. LOAD-006 com 10 min sem e 10 min com o cliente | Ferramenta externa de perfil |
+| P-16 | Modo instalado | Com `HKLM\SOFTWARE\Argos` presente, o cliente lê só o registro e ignora as variáveis de ambiente, que o aluno poderia criar para apontar o cliente para uma API falsa | As variáveis valem sempre, por cima do registro |
+| P-17 | Fila sem o serviço | `%LOCALAPPDATA%\Argos`, no perfil de cada aluno, que outro aluno do mesmo PC não abre | `C:\ProgramData\Argos` com uma pasta por aluno: um aluno pode criar antes a pasta de outro, com permissão aberta, e ler a fila dele |
+| P-18 | Release e assinatura | Workflow na release publicada; arquivo de versão assinado com ECDSA P-256, com a crate `p256` que o cliente já usa na blacklist; chave privada num segredo do GitHub | Assinatura Authenticode do MSI, que exige certificado (L-04) |
+| P-19 | Conferência da atualização | Assinatura, versão maior que a instalada, `https`, tamanho e SHA-256, no cliente e no atualizador | — |
+| P-20 | Falha ao procurar atualização | Libera o ingresso: uma falha do GitHub ou da rede não pode impedir uma prova. O atualizador tenta de novo no próximo login | Bloquear o ingresso até conseguir procurar |
+| P-21 | Desinstalação sem o serviço | Remove o programa, a entrada de início, a configuração, a tarefa e `C:\ProgramData\Argos`. As filas dos perfis ficam, já esvaziadas pela limpeza depois de cada prova | — |
+| P-22 | Quando instalar | No login, só sem prova em andamento em nenhuma sessão, pelo objeto `ArgosMonitoring` de cada sessão. Fecha e reabre o cliente das sessões abertas | Instalar só sem ninguém logado |
+| P-23 | Quando a trava do ingresso cai sem a instalação | O atualizador grava `UpdateNotInstalled` em `HKLM\SOFTWARE\Argos` quando termina a volta sem instalar (prova em outra sessão, falha de rede, de download ou de instalação, pasta sem proteção) e apaga o valor ao começar a volta seguinte. Com o valor, o cliente libera o ingresso na hora. Sem ele, a trava cai 10 minutos depois de o cliente achar a versão nova, para o caso de o atualizador nem rodar. O aluno não escreve em `HKLM`, então não forja o aviso | Só o limite de tempo, que travaria todo login por 10 minutos enquanto a instalação falhar; ou travar até instalar, que deixa um atualizador com defeito impedir as provas |
+| P-24 | Prova que pode voltar depois de reinício | O cliente mantém o `ArgosMonitoring` desde a abertura quando há prova deste usuário do Windows que pode voltar (as condições de 7.1, com ou sem rede), até fechar. Num reinício com rede, o aluno ainda precisa entrar de novo, e sem isso o atualizador poderia instalar nesse intervalo | Sinal só durante a coleta |
+| P-25 | Pasta de atualização | O SYSTEM grava numa pasta dentro de `C:\ProgramData`, onde um usuário comum cria pastas. A pasta nasce com permissão protegida, só SYSTEM e Administradores. Em cada volta, o atualizador abre a pasta sem seguir atalhos, confere que é uma pasta de verdade, com dono SYSTEM ou Administradores, e grava de novo a permissão. Se não conferir, nada é baixado; na primeira instalação, o MSI falha | Confiar na permissão gravada pelo MSI: um aluno que criasse a pasta antes, ou um atalho no lugar dela, trocaria o MSI entre a conferência e a instalação, que roda como SYSTEM |
+| P-26 | Registro da tarefa | O atualizador registra a tarefa pelo `schtasks /Create /XML`: logon de qualquer usuário, SYSTEM, roda também na bateria, não abre uma segunda volta enquanto a primeira roda e para em 1 h. Numa atualização, registrar de novo não derruba a instalação | `schtasks /SC ONLOGON` direto no MSI, que não roda na bateria |
+| P-27 | Instalação | `msiexec` sem o Restart Manager (`MSIRESTARTMANAGERCONTROL=Disable`), porque os clientes já foram fechados e o atualizador em uso é trocado no reinício (`3010`). Até 3 tentativas com `1618`. Depois, o cliente é aberto em cada sessão com usuário em que não está aberto, e não só onde foi fechado | Restart Manager, que poderia tentar fechar o próprio atualizador |
 
 ### Divergências registradas
 
@@ -330,6 +405,9 @@ Ao fim de cada entrega, as decisões que afetam outros repositórios vão para `
 | V-03 | O plano de testes marca CT-079 e CT-100 como "Pendente de decisão" (PD-05 e PD-10), mas as decisões `PT-PD-05` e `PT-PD-10` já existem | Seguir as decisões; o texto do plano é revisado em `docs/project` |
 | V-04 | A RNF-18 pede que o cliente impeça o usuário comum de encerrar, suspender, ler a memória e injetar código. A `PT-PD-06` previu DACL no processo do agente de tela. Pela D-02, esse bloqueio vem do ambiente do laboratório | Registrar em `docs/project` a premissa como requisito do ambiente do laboratório, no lugar da DACL do agente de tela |
 | V-05 | A CT-104 espera ver a ausência em 15 s, mas com o serviço vivo o heartbeat continuaria depois do logoff | P-07 |
+| V-06 | A atualização automática estava fora do escopo desta spec e não aparece nos requisitos nem na issue | D-04, registrada em `docs/project` como acréscimo de escopo |
+| V-07 | Sem a entrega 2, a `PT-PD-06` (arquitetura) e a `0312-MSI` (serviço que inicia com o Windows e dados em `ProgramData` só para o serviço) não são atendidas. A chave HMAC continua só em memória (RNF-21, CT-089), mas no processo do aluno | D-03, registrada em `docs/project` |
+| V-08 | A `PT-PD-06` (arquitetura) diz que o cliente roda sem privilégios de administrador; o atualizador roda como SYSTEM | D-04. O atualizador não lê nada do aluno e só instala MSI assinado (P-19) |
 
 ### Reflexos em outros repositórios
 
@@ -340,20 +418,36 @@ Ao fim de cada entrega, as decisões que afetam outros repositórios vão para `
   - a premissa do laboratório: o ambiente impede o usuário comum de encerrar o cliente (D-02, V-04);
   - a limpeza (P-03);
   - os detalhes da saída (P-01, P-02);
-  - o texto de CT-079 e CT-100 no plano de testes.
+  - o texto de CT-079 e CT-100 no plano de testes;
+  - a D-03, que deixa a entrega 2 opcional e altera a `PT-PD-06` e a `0312-MSI`;
+  - a D-04, a atualização automática, e o modo instalado (P-16, P-17);
+  - a liberação do ingresso quando o atualizador não instala (P-23), que detalha a P-20.
+
+  O `screen_agent_stopped` e a presença ligada ao agente (P-07, P-08) só valem se a entrega 2 for feita.
 - **argos-backend:** nenhuma mudança prevista. A rota de saída e o aceite de eventos sem HMAC já existem.
 
 ### Limitações conhecidas
 
-- **L-01.** Se o ambiente do laboratório falhar, o aluno consegue encerrar, suspender, ler a memória e injetar código no agente de tela (D-02):
-  - ele não pega a chave HMAC nem mexe na fila, que ficam no serviço;
-  - encerrar, suspender ou travar o agente vira alerta e desconexão;
-  - um código injetado no agente, porém, pode mandar observações falsas ao serviço ou esconder as verdadeiras, sem alerta.
+- **L-01.** Se o ambiente do laboratório falhar, o aluno consegue encerrar, suspender, ler a memória e injetar código no cliente (D-02).
+  - Sem a entrega 2 (D-03), isso inclui ler a chave HMAC, com a qual consegue assinar eventos falsos, e mexer na própria fila. Encerrar e suspender aparecem só como desconexão em 15 s.
+  - Com a entrega 2:
+    - ele não pega a chave HMAC nem mexe na fila, que ficam no serviço;
+    - encerrar, suspender ou travar o agente vira alerta e desconexão;
+    - um código injetado no agente, porém, pode mandar observações falsas ao serviço ou esconder as verdadeiras, sem alerta.
 - **L-02.** Mudar o relógio na BIOS antes de um reinício sem rede não é detectado pela P-04. Exige acesso físico ao firmware.
-- **L-03.** O serviço atende só o agente da sessão ativa do console. Troca rápida de usuário fica fora (`CLI-009-D-06`).
+- **L-03.** Com a entrega 2, o serviço atende só o agente da sessão ativa do console. Troca rápida de usuário fica fora (`CLI-009-D-06`).
 - **L-04.** O MSI e os executáveis não são assinados digitalmente. O administrador vê o aviso do Windows ao instalar.
 - **L-05.** A instalação, o reboot e os ataques numa conta comum só são verificados numa máquina de teste, pelo Murilo.
 - **L-06.** Eventos recusados em definitivo, por exemplo de uma conexão substituída, ficam na fila: a RNF-27 só autoriza apagar depois da confirmação.
+- **L-07.** O WiX 7 é distribuído sob a OSMF EULA, que cobra taxa de quem tem receita com o projeto. O ARGOS é acadêmico e sem receita; se isso mudar, a taxa passa a valer.
+- **L-08.** A atualização confia na chave de assinatura guardada no segredo do repositório: quem administra o repositório pode publicar uma versão que os laboratórios instalam.
+- **L-09.** Num laboratório que apaga o perfil a cada reinício (programas do tipo Deep Freeze), a fila de quem reiniciar sem rede se perde.
+- **L-10.** Até a primeira release com o arquivo de versão assinado, o cliente não encontra atualização e libera o ingresso.
+- **L-11.** Um aluno pode criar o objeto `ArgosMonitoring` na própria sessão. O atualizador adia a instalação, grava o aviso, e o cliente libera o ingresso (P-23): o aluno segue com a versão antiga até um login sem o objeto.
+- **L-12.** Numa rede em que só as contas dos usuários passam pelo proxy, o SYSTEM pode não alcançar o GitHub. O ingresso é liberado pelo aviso, mas a atualização não acontece. Nesse caso, use um espelho na rede do laboratório (`UPDATE_URL`).
+- **L-13.** Uma `C:\ProgramData\Argos` criada por outra conta antes da instalação faz a instalação falhar, e uma criada depois desliga a atualização (P-25), até o administrador apagar a pasta.
+- **L-14.** Depois de instalar, o `argos-update.exe` antigo segue no lugar até o próximo reinício (`3010`). O cliente já é o novo.
+- **L-15.** A desinstalação apaga a tarefa, mas a pasta vazia `\ARGOS` fica no Agendador de Tarefas.
 
 ## 12. Registro de implementação e validação
 
@@ -425,12 +519,72 @@ Para ver se a entrega 1 quebrou alguma coisa nas evidências, o ensaio da T25 (`
 - Se o aluno gravar um evento enquanto o heartbeat pede a chave nova, a chave é descartada e pedida de novo no heartbeat seguinte, como na T24.
 - Até a entrega 2, a fila fica na pasta de `ARGOS_STATE_DIR`, na conta do aluno, e tudo roda num processo só.
 
+### 12.6 Entrega 3: o que foi feito
+
+Branch `feat/instalador-msi`, a partir do `develop` afbc122, que integra a entrega 1 pelo PR #32. Alterações organizadas para revisão em PR próprio para `develop`, relacionado à #15, sem fechar a issue.
+
+- **Comum** (`argos-common/src/update.rs`):
+  - versão `X.Y.Z`;
+  - conferência do arquivo de versão: assinatura DER, versão, `https`, SHA-256 e tamanho;
+  - nomes do registro e do sinal de prova, iguais para o cliente e o atualizador;
+  - chave pública em `update_public_key.txt`, hoje `SEM-CHAVE` (L-10).
+- **Cliente:**
+  - `settings.rs`: modo instalado, pelo registro, e de desenvolvimento, pelo ambiente, com a fila em `%LOCALAPPDATA%\Argos` (P-16, P-17);
+  - `update.rs`: procura no login e trava do ingresso, com o aviso do atualizador e o limite de 10 minutos (P-20, P-23);
+  - `monitoring_flag.rs`: o `Local\ArgosMonitoring`, mantido pelo monitoramento e, com prova que pode voltar, desde a abertura (`Agent::has_resumable`, P-24);
+  - página do código: mostra o aviso da atualização, e o envio do código responde `503` sem sair da página;
+  - `main.rs`: sem janela de console no build de release; configuração pelo `settings`.
+- **Atualizador** (`crates/argos-update`, `argos-update.exe`):
+  - `fetch`: arquivo de versão, assinatura e MSI, com limites de tamanho e de tempo;
+  - `flow`: a volta do login, sem nada do Windows (P-22, P-23, P-27);
+  - `system`: sessões, processos, `msiexec`, registro, pasta protegida e tarefa (P-25, P-26);
+  - `task` e `log`;
+  - `main`: a volta, `--instalar-tarefa` e `--remover`.
+- **Instalador** (`installer/`): `argos.wxs`, `build-msi.ps1` (gera) e `check-msi.ps1` (confere as tabelas sem instalar).
+- **CI:** job `MSI` no `ci.yml`, que gera, confere e guarda o MSI; `release.yml`, que gera o MSI e o arquivo de versão assinado na release publicada.
+- **README:** instalação, atualização automática, criação da chave e publicação de uma versão.
+
+### 12.7 Testes e conferências da entrega 3
+
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` e `cargo test --workspace --locked`: 322 testes, todos passando; eram 288. `argos-rules` continua sem crate do Windows.
+- Os 34 novos:
+  - **arquivo de versão (7):** versão sem zero à esquerda; assinatura do `openssl` aceita, inclusive a de `s` alto; cada campo inválido recusado; versão igual ou menor não é atualização; tamanho e SHA-256 do MSI; chave inválida; endereço da assinatura;
+  - **configuração (5):** instalado lê só o registro e ignora as variáveis de um aluno; instalação incompleta ou sem `https` recusada com o que corrigir; espelho do MSI; desenvolvimento igual ao de hoje; máquina real;
+  - **trava do ingresso (5):** só versão nova recente trava; o aviso do atualizador libera na hora; o ingresso espera a procura, mas não para sempre; versão deste build; página do código e `POST` com versão pendente, e liberação quando a procura falha;
+  - **sinal de prova (1):** o objeto existe só durante o monitoramento e é visto pelo nome `Session\{id}\ArgosMonitoring`, como o SYSTEM o procura. A prova que pode voltar entrou nos testes de retomada que já existiam;
+  - **atualizador (16):** contra um servidor local com chave de teste, arquivo de versão assinado aceito e alterado, sem assinatura ou grande demais recusado; MSI com tamanho ou SHA-256 diferente apagado; `http` recusado quando instalado. Na volta, com a máquina falsa: instala e reabre; não instala versão igual ou menor; adia com prova antes e depois do download; falhas gravam o aviso e reabrem o cliente antigo; `1618` tenta de novo; sem instalação ou sem release, nada acontece; linha do log. Na máquina real: uma junção de pasta ou um arquivo no lugar da pasta são recusados, e a junção não é seguida; leitura das sessões e do registro sem falhar. Tarefa: XML e UTF-16 com BOM. Log: uma linha por volta e troca do arquivo grande.
+- **Assinatura da release:** o trecho do `release.yml` rodou nesta máquina com uma chave descartável. O `openssl` conferiu a assinatura, o `argos-common` aceitou o arquivo de versão e recusou uma cópia alterada, e a chave temporária foi apagada pelo próprio trecho.
+- **Conferência do MSI:** o `check-msi.ps1` rodou contra um MSI sintético, montado pela API do Windows Installer com as tabelas que o WiX deve gerar. Passou nas 23 conferências, e numa cópia sem a entrada de início acusou a falha e saiu com erro.
+- **Build de release:** `cargo build --release --locked -p argos-client -p argos-update`, os dois executáveis que entram no MSI, sem aviso.
+- **Não verificado aqui:** o MSI de verdade. Esta máquina não tem o SDK do .NET, e gerar o MSI exige aceitar a licença do WiX (L-07). O primeiro MSI sai do job `MSI` do CI.
+
+### 12.8 Falta verificar na entrega 3, com o Murilo
+
+- Criar a chave de assinatura e o segredo, como no README, e fazer commit da chave pública.
+- Job `MSI` do CI verde, com o MSI no artefato.
+- Na máquina de teste, com o MSI:
+  - instalação com e sem `API_URL` e `KEYCLOAK_ISSUER` (CA-08);
+  - login de uma conta comum: o cliente abre (CT-020); a conta não troca arquivos em `Program Files\ARGOS` (CT-090); uma variável `ARGOS_API_BASE_URL` não troca a API;
+  - reinício durante a sessão (CA-09, CT-031) e logoff (CT-104);
+  - atualização (CA-12): com uma release de teste, ou um espelho em `UPDATE_URL`, o ingresso trava, o cliente fecha e volta na versão nova, e o log registra; com prova em andamento, não instala;
+  - desinstalação (CA-13).
+
+### 12.9 Revisão para publicação do PR (09/12/2026)
+
+- Escopo: entrega 3 da #15; alterações de infra e dashboard preservadas fora deste repositório. O `argos-logo-kit.zip` local não é usado pelo instalador e não entra no commit.
+- `git fetch origin` e comparação de `HEAD` com `origin/develop`: base afbc122, sem commits divergentes na abertura da revisão; PR #32 confirmado como integrado.
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` e `cargo test --workspace --locked`: PASS, 322 testes sem falhas. Depois da restauração dos padrões locais, formatação, clippy e os cinco testes de configuração são conferidos novamente.
+- Parser do PowerShell nos scripts `installer/*.ps1`, leitura do `argos.wxs` como XML e `git diff --check`: PASS. A sintaxe não comprova a geração nem a instalação do MSI; o job `MSI` do PR deve gerar e conferir o pacote real.
+- Os padrões sem instalação voltam a `localhost`, coerentes com o modo de desenvolvimento de 7.3 e o README. Produção é configurada pelo MSI ou explicitamente pelas variáveis no desenvolvimento.
+- Comentários do sinal de prova e do mutex global corrigidos para descrever as permissões e a liberação do ingresso de P-23/L-11.
+- Pendência para revisão humana: `argos-infra/docs/project/decisoes.md` em e7e9dd2 ainda não registra D-03/D-04 nem seus reflexos em `PT-PD-06` e `0312-MSI`. O PR do client deve destacar essa divergência; a atualização da fonte comum exige PR próprio no argos-infra, com revisão do Murilo. Não se considera essa pendência resolvida pela spec local.
+
 ## 13. Definition of Done
 
 - [x] Spec aprovada por Murilo
-- [ ] Entrega 1 implementada, testada, registrada e integrada
-- [ ] Entrega 2 implementada, testada, registrada e integrada
-- [ ] Entrega 3 implementada, MSI gerado no CI e instalação testada na máquina de teste
+- [x] Entrega 1 implementada, testada, registrada e integrada (PR #32); verificações manuais de 12.4 continuam pendentes
+- [ ] Entrega 2 (opcional, D-03)
+- [ ] Entrega 3 implementada, MSI gerado no CI, instalação e atualização testadas na máquina de teste
 - [ ] Entrega 4: medições registradas
 - [ ] Casos da issue marcados, ou "não verificado" com o motivo
 - [ ] Decisões registradas em `argos-infra/docs/project`
@@ -438,7 +592,7 @@ Para ver se a entrega 1 quebrou alguma coisa nas evidências, o ensaio da T25 (`
 
 ## 14. Referências
 
-- [Registro de decisões](https://github.com/Argos-Exam-Monitor-System/argos-infra/blob/develop/docs/project/decisoes.md): `PT-PD-05`, `PT-PD-06` (arquitetura e rede), `PT-PD-10`, `0312-MSI`, `015-P-02`, `CLI-009-D-02`, `CLI-009-D-06`.
+- [Registro de decisões](https://github.com/Argos-Exam-Monitor-System/argos-infra/blob/develop/docs/project/decisoes.md): `PT-PD-05`, `PT-PD-06` (arquitetura e rede), `PT-PD-10`, `0312-MSI`, `0612-deploy-release`, `015-P-02`, `CLI-009-D-02`, `CLI-009-D-06`.
 - [Requisitos](https://github.com/Argos-Exam-Monitor-System/argos-infra/blob/develop/docs/project/requisitos/requisitos.md): RF-16, RF-22, RF-24, RF-34, RNF-03, RNF-05, RNF-18, RNF-24, RNF-27, RNF-31, RNF-33.
 - [Plano de testes](https://github.com/Argos-Exam-Monitor-System/argos-infra/blob/develop/docs/project/testes/plano-de-testes.md): casos da seção 5 citados na seção 5 desta spec.
 - [SPEC-012](012-fila-local-blacklist-e-reenvio.md) (fila, P-04 e a fronteira com a T32) e [SPEC-013](013-prints-e-envio-de-evidencias.md) (prints, L-03 e L-04).
