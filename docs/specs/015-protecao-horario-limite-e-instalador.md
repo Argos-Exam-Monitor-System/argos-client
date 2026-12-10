@@ -7,7 +7,7 @@
 | Identificador | SPEC-015 |
 | Repositório / issue | argos-client / [#15](https://github.com/Argos-Exam-Monitor-System/argos-client/issues/15) (T32) |
 | Tarefa | Cliente pronto para a prova: protegido, instalado pelo administrador, usado pelo aluno sem administrador e leve |
-| Tipo / status | feat / EM REVISÃO — entrega 1 integrada (PR #32); entrega 2 opcional (D-03); entrega 3 preparada para PR, aguardando geração do MSI no CI; entrega 4 pendente |
+| Tipo / status | feat / EM REVISÃO — entrega 1 integrada (PR #32); entrega 2 opcional (D-03); entrega 3 no PR #33 em rascunho, MSI gerado no CI e correção concorrente de CA-12 pendente; entrega 4 pendente |
 | Versão / data | 0.3 / 09/12/2026 |
 | Responsável | Murilo (@murlokfs) |
 | Dependências formais | T24 (#12) e T25 (#13) integradas em `develop`; T10 (bandeja e páginas locais). No backend, já em `develop`: `POST /participations/{id}/leave` (`PT-PD-05`) e o aceite de eventos sem HMAC com `client_restarted_offline` (`015-P-02`) |
@@ -521,7 +521,7 @@ Para ver se a entrega 1 quebrou alguma coisa nas evidências, o ensaio da T25 (`
 
 ### 12.6 Entrega 3: o que foi feito
 
-Branch `feat/instalador-msi`, a partir do `develop` afbc122, que integra a entrega 1 pelo PR #32. Alterações organizadas para revisão em PR próprio para `develop`, relacionado à #15, sem fechar a issue.
+Branch `feat/instalador-msi`, a partir do `develop` afbc122, que integra a entrega 1 pelo PR #32. Implementação no commit a287fbe e no [PR #33](https://github.com/Argos-Exam-Monitor-System/argos-client/pull/33) para `develop`, relacionado à #15, sem fechar a issue.
 
 - **Comum** (`argos-common/src/update.rs`):
   - versão `X.Y.Z`;
@@ -556,12 +556,11 @@ Branch `feat/instalador-msi`, a partir do `develop` afbc122, que integra a entre
 - **Assinatura da release:** o trecho do `release.yml` rodou nesta máquina com uma chave descartável. O `openssl` conferiu a assinatura, o `argos-common` aceitou o arquivo de versão e recusou uma cópia alterada, e a chave temporária foi apagada pelo próprio trecho.
 - **Conferência do MSI:** o `check-msi.ps1` rodou contra um MSI sintético, montado pela API do Windows Installer com as tabelas que o WiX deve gerar. Passou nas 23 conferências, e numa cópia sem a entrada de início acusou a falha e saiu com erro.
 - **Build de release:** `cargo build --release --locked -p argos-client -p argos-update`, os dois executáveis que entram no MSI, sem aviso.
-- **Não verificado aqui:** o MSI de verdade. Esta máquina não tem o SDK do .NET, e gerar o MSI exige aceitar a licença do WiX (L-07). O primeiro MSI sai do job `MSI` do CI.
+- **Limite da primeira rodada local:** o MSI de verdade não havia sido gerado; esta máquina não tem o SDK do .NET. O pacote real foi gerado posteriormente no CI e conferido também localmente, como registrado em 12.9. A instalação real continua pendente.
 
 ### 12.8 Falta verificar na entrega 3, com o Murilo
 
 - Criar a chave de assinatura e o segredo, como no README, e fazer commit da chave pública.
-- Job `MSI` do CI verde, com o MSI no artefato.
 - Na máquina de teste, com o MSI:
   - instalação com e sem `API_URL` e `KEYCLOAK_ISSUER` (CA-08);
   - login de uma conta comum: o cliente abre (CT-020); a conta não troca arquivos em `Program Files\ARGOS` (CT-090); uma variável `ARGOS_API_BASE_URL` não troca a API;
@@ -573,11 +572,13 @@ Branch `feat/instalador-msi`, a partir do `develop` afbc122, que integra a entre
 
 - Escopo: entrega 3 da #15; alterações de infra e dashboard preservadas fora deste repositório. O `argos-logo-kit.zip` local não é usado pelo instalador e não entra no commit.
 - `git fetch origin` e comparação de `HEAD` com `origin/develop`: base afbc122, sem commits divergentes na abertura da revisão; PR #32 confirmado como integrado.
-- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` e `cargo test --workspace --locked`: PASS, 322 testes sem falhas. Depois da restauração dos padrões locais, formatação, clippy e os cinco testes de configuração são conferidos novamente.
-- Parser do PowerShell nos scripts `installer/*.ps1`, leitura do `argos.wxs` como XML e `git diff --check`: PASS. A sintaxe não comprova a geração nem a instalação do MSI; o job `MSI` do PR deve gerar e conferir o pacote real.
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` e `cargo test --workspace --locked`: PASS, 322 testes sem falhas. Depois da restauração dos padrões locais, formatação, clippy e os cinco testes de configuração foram conferidos novamente: PASS.
+- Parser do PowerShell nos scripts `installer/*.ps1`, leitura do `argos.wxs` como XML e `git diff --check`: PASS.
+- [CI do commit a287fbe](https://github.com/Argos-Exam-Monitor-System/argos-client/actions/runs/48455556863): job `MSI` PASS, pacote real de versão 0.1.0 publicado no artefato `msi`. O artefato foi baixado para `target/ci-msi` e `installer/check-msi.ps1 -Msi target/ci-msi/argos-client.msi -Version 0.1.0` passou nas 23 conferências sem instalar. SHA-256: `e56a2aaf6b3938c2562ba08e9b87db2177b3854089f25b46dd339c02871ae4c7`. O job `Windows` passou em formatação, clippy, 322 testes e cobertura; o CI não comprova instalação, reboot nem ausência da corrida abaixo.
 - Os padrões sem instalação voltam a `localhost`, coerentes com o modo de desenvolvimento de 7.3 e o README. Produção é configurada pelo MSI ou explicitamente pelas variáveis no desenvolvimento.
 - Comentários do sinal de prova e do mutex global corrigidos para descrever as permissões e a liberação do ingresso de P-23/L-11.
 - Pendência para revisão humana: `argos-infra/docs/project/decisoes.md` em e7e9dd2 ainda não registra D-03/D-04 nem seus reflexos em `PT-PD-06` e `0312-MSI`. O PR do client deve destacar essa divergência; a atualização da fonte comum exige PR próprio no argos-infra, com revisão do Murilo. Não se considera essa pendência resolvida pela spec local.
+- **Falha encontrada na revisão de CA-12:** `flow::attempt` consulta `exam_in_progress()` e depois chama `close_clients()` sem sincronizar com o início do monitoramento. O cliente publica `ArgosMonitoring` na varredura de `monitor::run`, e o ingresso pode ser liberado por P-20/P-23. Se uma prova começar entre a consulta e o fechamento, o atualizador pode encerrar esse cliente. Os testes atuais cobrem a prova existente antes e depois do download, mas não esse intervalo. Correção e teste de concorrência pendentes; CA-12 não está atendido e o PR não deve ser integrado até resolver esse ponto. A garantia RN-F permanece obrigatória.
 
 ## 13. Definition of Done
 
