@@ -87,6 +87,8 @@ pub struct App {
     backend: Mutex<Option<Backend>>,
     /// Procura de atualização do login: com versão nova pendente, o ingresso espera (D-04).
     update: Mutex<Arc<UpdateGate>>,
+    /// Serializa a publicação de credenciais com a saída; nunca durante a rede do login.
+    auth_change: tokio::sync::Mutex<()>,
 }
 #[derive(Clone)]
 pub(super) struct Backend {
@@ -105,6 +107,10 @@ struct Inner {
     enrolling: bool,
     /// Um "Sair da sessão" em andamento: o segundo clique não pede outra saída.
     leaving: bool,
+    auth_generation: uuid::Uuid,
+    signed_out: bool,
+    signing_out: bool,
+    revoke_failed: bool,
 }
 
 /// Abre a porta do servidor local: `127.0.0.1`, porta livre escolhida pelo sistema.
@@ -127,6 +133,7 @@ impl App {
             inner: Mutex::new(Inner::default()),
             backend: Mutex::new(None),
             update: Mutex::new(Arc::new(UpdateGate::up_to_date())),
+            auth_change: tokio::sync::Mutex::new(()),
         }))
     }
     /// Cópia do estado atual, para a bandeja escolher o ícone e o menu.
@@ -156,12 +163,20 @@ impl App {
     }
     pub async fn keep_agent_state(self: Arc<Self>) {
         loop {
+            let generation = self.lock().auth_generation;
             if let Some(backend) = self.backend()
                 && let Ok(view) = backend.agent.view().await
             {
-                self.lock().state.apply_protocol(&view);
+                self.apply_agent_view(generation, &view);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    fn apply_agent_view(&self, generation: uuid::Uuid, view: &argos_client::agent::AgentView) {
+        let mut inner = self.lock();
+        if inner.auth_generation == generation && !inner.signed_out && !inner.signing_out {
+            inner.state.apply_protocol(view);
         }
     }
 
@@ -178,7 +193,11 @@ impl App {
             .with_state(Arc::clone(self))
     }
     /// Guarda os tokens novos, entrega ao serviço e avança o estado.
-    fn store_tokens(&self, tokens: Tokens) {
+    fn store_tokens(&self, tokens: Tokens, generation: uuid::Uuid) -> bool {
+        let mut inner = self.lock();
+        if inner.auth_generation != generation || inner.signing_out {
+            return false;
+        }
         if let Some(backend) = self.backend()
             && let Some(owner) = tokens.owner_key()
         {
@@ -191,20 +210,34 @@ impl App {
         if let Err(error) = self.link.deliver_token((&tokens).into()) {
             eprintln!("ARGOS: {error}");
         }
-        let mut inner = self.lock();
         inner.identity = tokens.identity();
         inner.tokens = Some(tokens);
         inner.state.signed_in();
+        inner.signed_out = false;
+        inner.revoke_failed = false;
+        true
     }
 
     /// Renova o token perto do vencimento. Se venceu e não renovou, marca para novo login (PT-PD-14).
     pub async fn refresh_if_needed(&self, now: SystemTime) {
-        let tokens = match &self.lock().tokens {
-            Some(tokens) if tokens.needs_refresh(now, REFRESH_MARGIN) => tokens.clone(),
-            _ => return,
+        let (tokens, generation) = {
+            let inner = self.lock();
+            match &inner.tokens {
+                Some(tokens) if tokens.needs_refresh(now, REFRESH_MARGIN) && !inner.signing_out => {
+                    (tokens.clone(), inner.auth_generation)
+                }
+                _ => return,
+            }
         };
-        match self.login.refresh(&self.http, &tokens).await {
-            Ok(fresh) => self.store_tokens(fresh),
+        let result = self.login.refresh(&self.http, &tokens).await;
+        let _change = self.auth_change.lock().await;
+        if self.lock().auth_generation != generation {
+            return;
+        }
+        match result {
+            Ok(fresh) => {
+                self.store_tokens(fresh, generation);
+            }
             Err(_) if tokens.expires_at() <= now => {
                 let mut inner = self.lock();
                 inner.tokens = None;
@@ -232,6 +265,12 @@ impl App {
             base: BASE,
             identity: inner.identity.as_ref(),
             login_expired: inner.state.login_expired(),
+            can_logout: !inner.enrolling
+                && !inner.signing_out
+                && matches!(
+                    inner.state.phase(),
+                    Phase::Notice | Phase::NoticeRefused | Phase::Code
+                ),
         };
         Html(render(&ctx))
     }
@@ -247,6 +286,7 @@ impl App {
             base: BASE,
             identity: None,
             login_expired: false,
+            can_logout: false,
         };
         let html = pages::message(
             &ctx,

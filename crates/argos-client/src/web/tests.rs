@@ -8,6 +8,323 @@ use super::launch::{SESSION_COOKIE, same_secret};
 use super::*;
 use crate::service_link::InProcessLink;
 
+#[derive(Default)]
+struct LoginMock {
+    fail_revoke: std::sync::atomic::AtomicBool,
+    hold_refresh: std::sync::atomic::AtomicBool,
+    hold_code: std::sync::atomic::AtomicBool,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    revoked: Mutex<Vec<std::collections::HashMap<String, String>>>,
+}
+
+async fn mock_token(
+    State(mock): State<Arc<LoginMock>>,
+    axum::extract::Form(form): axum::extract::Form<std::collections::HashMap<String, String>>,
+) -> axum::Json<serde_json::Value> {
+    use base64::Engine as _;
+    use std::sync::atomic::Ordering;
+    let refresh = form
+        .get("grant_type")
+        .is_some_and(|grant| grant == "refresh_token");
+    if (refresh && mock.hold_refresh.load(Ordering::SeqCst))
+        || (!refresh && mock.hold_code.load(Ordering::SeqCst))
+    {
+        mock.entered.notify_one();
+        mock.release.notified().await;
+    }
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        r#"{"iss":"https://synthetic.invalid","sub":"synthetic-student","name":"Aluno Sintético","matricula":"90000001"}"#);
+    axum::Json(serde_json::json!({
+        "access_token":format!("e30.{claims}.synthetic"), "token_type":"Bearer",
+        "refresh_token":"synthetic-refresh", "expires_in":60
+    }))
+}
+
+async fn mock_revoke(
+    State(mock): State<Arc<LoginMock>>,
+    axum::extract::Form(form): axum::extract::Form<std::collections::HashMap<String, String>>,
+) -> StatusCode {
+    mock.revoked.lock().unwrap().push(form);
+    if mock.fail_revoke.load(std::sync::atomic::Ordering::SeqCst) {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    }
+}
+
+async fn signed_in_fixture() -> (Arc<App>, Browser, Arc<LoginMock>, Arc<InProcessLink>) {
+    let mock = Arc::new(LoginMock::default());
+    let keycloak = bind().await.unwrap();
+    let issuer = format!("http://{}/realms/synthetic", keycloak.local_addr().unwrap());
+    let routes = Router::new()
+        .route(
+            "/realms/synthetic/protocol/openid-connect/token",
+            axum::routing::post(mock_token),
+        )
+        .route(
+            "/realms/synthetic/protocol/openid-connect/revoke",
+            axum::routing::post(mock_revoke),
+        )
+        .with_state(Arc::clone(&mock));
+    tokio::spawn(async move {
+        axum::serve(keycloak, routes).await.unwrap();
+    });
+    let listener = bind().await.unwrap();
+    let link = Arc::new(InProcessLink::default());
+    let app = App::new(listener.local_addr().unwrap().port(), &issuer, link.clone()).unwrap();
+    let router = app.router();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let client = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+    let browser = Browser::open(&app, &client).await;
+    let login = browser.get("login").await;
+    let target = url::Url::parse(&location(&login)).unwrap();
+    let state = target
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    assert_eq!(
+        browser
+            .get(&format!("callback?code=synthetic&state={state}"))
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert!(app.lock().tokens.is_some());
+    (app, browser, mock, link)
+}
+
+#[tokio::test]
+async fn logout_clears_all_local_consumers_and_requires_explicit_new_login() {
+    let (app, browser, mock, link) = signed_in_fixture().await;
+    let directory = std::env::temp_dir().join(format!("argos-logout-{}", uuid::Uuid::new_v4()));
+    let agent = argos_client::agent::Agent::open(
+        argos_client::agent::Api::new("http://127.0.0.1:9/api/v1").unwrap(),
+        &directory,
+    )
+    .unwrap();
+    {
+        let inner = app.lock();
+        let tokens = inner.tokens.as_ref().unwrap();
+        agent
+            .set_token(
+                &tokens.owner_key().unwrap(),
+                argos_client::agent::Secret::new(tokens.access_token().secret().clone()),
+                tokens.expires_at(),
+            )
+            .unwrap();
+    }
+    app.connect_agent(Arc::clone(&agent), Arc::new(FailingSnapshot));
+    let before = browser.get("aviso").await.text().await.unwrap();
+    if let Ok(directory) = std::env::var("ARGOS_LOGOUT_PREVIEW_DIR") {
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            std::path::Path::new(&directory).join("antes-de-deslogar.html"),
+            &before,
+        )
+        .unwrap();
+    }
+    assert!(before.find("Aluno Sintético").unwrap() < before.find("90000001").unwrap());
+    assert!(before.find("90000001").unwrap() < before.find(">Deslogar</button>").unwrap());
+    browser.post("aviso", "resposta=aceito").await;
+    let logout = browser.post("deslogar", "").await;
+    assert_eq!(location(&logout), "/desconectado");
+    assert!(agent.owner_key().is_err());
+    assert!(link.latest().is_none());
+    {
+        let inner = app.lock();
+        assert!(inner.tokens.is_none() && inner.identity.is_none() && inner.pending.is_none());
+        assert_eq!(inner.state.phase(), Phase::SignedOut);
+        assert!(inner.state.accepted_at().is_none() && inner.state.session_code().is_none());
+    }
+    let page = browser.get("desconectado").await.text().await.unwrap();
+    if let Ok(directory) = std::env::var("ARGOS_LOGOUT_PREVIEW_DIR") {
+        std::fs::write(
+            std::path::Path::new(&directory).join("depois-de-deslogar.html"),
+            &page,
+        )
+        .unwrap();
+    }
+    assert!(page.contains("Entrar com outra conta"));
+    assert!(!page.contains("Aluno Sintético") && !page.contains("90000001"));
+    assert_eq!(location(&browser.get("").await), "/desconectado");
+    let next = location(&browser.get("login").await);
+    assert!(next.contains("prompt=login") && next.contains("code_challenge_method=S256"));
+    let revoked = mock.revoked.lock().unwrap();
+    assert_eq!(revoked.len(), 1);
+    assert_eq!(
+        revoked[0].get("token").map(String::as_str),
+        Some("synthetic-refresh")
+    );
+    assert_eq!(
+        revoked[0].get("client_id").map(String::as_str),
+        Some("argos-client")
+    );
+    assert!(directory.join("events.sqlite3").exists());
+}
+
+struct FailingSnapshot;
+impl argos_collectors::InitialSnapshotProvider for FailingSnapshot {
+    fn capture(
+        &self,
+    ) -> Result<argos_collectors::ComputerSnapshot, argos_collectors::CollectError> {
+        Err(argos_collectors::CollectError("synthetic".into()))
+    }
+}
+
+#[tokio::test]
+async fn logout_remote_failure_keeps_local_credentials_removed() {
+    let (app, browser, mock, link) = signed_in_fixture().await;
+    mock.fail_revoke
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        location(&browser.post("deslogar", "").await),
+        "/desconectado"
+    );
+    let page = browser.get("desconectado").await.text().await.unwrap();
+    assert!(page.contains("Não foi possível confirmar a revogação"));
+    assert!(app.lock().tokens.is_none() && link.latest().is_none());
+    assert!(location(&browser.get("login").await).contains("prompt=login"));
+}
+
+#[tokio::test]
+async fn logout_ignores_an_old_agent_view_arriving_after_the_exit() {
+    let (app, browser, _, _) = signed_in_fixture().await;
+    let generation = app.lock().auth_generation;
+    browser.post("deslogar", "").await;
+    app.apply_agent_view(
+        generation,
+        &argos_client::agent::AgentView {
+            status: argos_client::agent::RuntimeStatus::Waiting,
+            connection_id: Some(uuid::Uuid::new_v4()),
+            participation_id: Some(uuid::Uuid::new_v4()),
+            deadline: None,
+            pending: 0,
+            blacklist_version: 0,
+            login_required: false,
+            issue: None,
+            stale: false,
+            pending_prints: 0,
+        },
+    );
+    assert_eq!(app.snapshot().phase(), Phase::SignedOut);
+    assert_eq!(location(&browser.get("").await), "/desconectado");
+}
+
+#[tokio::test]
+async fn logout_rejects_get_bad_cookie_and_foreign_origin() {
+    let (app, browser, _, _) = signed_in_fixture().await;
+    assert_eq!(
+        browser.get("deslogar").await.status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    assert_eq!(
+        browser
+            .client
+            .post(url(&app, "deslogar"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        browser
+            .client
+            .post(url(&app, "deslogar"))
+            .header(header::COOKIE, &browser.cookie)
+            .header(header::ORIGIN, "https://foreign.synthetic.invalid")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(app.lock().tokens.is_some());
+}
+
+#[tokio::test]
+async fn logout_is_blocked_during_enrollment_waiting_and_monitoring() {
+    let (app, browser, _, link) = signed_in_fixture().await;
+    app.lock().enrolling = true;
+    assert_eq!(
+        browser.post("deslogar", "").await.status(),
+        StatusCode::CONFLICT
+    );
+    app.lock().enrolling = false;
+    browser.post("aviso", "resposta=aceito").await;
+    app.lock().state.submit_code("K7M2QX").unwrap();
+    assert_eq!(
+        browser.post("deslogar", "").await.status(),
+        StatusCode::CONFLICT
+    );
+    let page = browser.get("status").await.text().await.unwrap();
+    assert!(page.contains("disabled aria-describedby=\"logout-help\""));
+    app.lock().state.approved().unwrap();
+    assert_eq!(
+        browser.post("deslogar", "").await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(app.snapshot().phase(), Phase::InExam);
+    assert!(app.lock().tokens.is_some() && link.latest().is_some());
+}
+
+#[tokio::test]
+async fn logout_ignores_a_refresh_that_finishes_after_the_exit() {
+    let (app, browser, mock, link) = signed_in_fixture().await;
+    mock.hold_refresh
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let task = tokio::spawn({
+        let app = Arc::clone(&app);
+        async move {
+            app.refresh_if_needed(SystemTime::now()).await;
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), mock.entered.notified())
+        .await
+        .unwrap();
+    browser.post("deslogar", "").await;
+    mock.release.notify_one();
+    task.await.unwrap();
+    assert!(app.lock().tokens.is_none() && link.latest().is_none());
+    assert_eq!(app.snapshot().phase(), Phase::SignedOut);
+}
+
+#[tokio::test]
+async fn logout_ignores_an_old_oidc_callback_finishing_after_the_exit() {
+    let (app, browser, mock, link) = signed_in_fixture().await;
+    let pending = app.login.start();
+    let target = url::Url::parse(pending.url()).unwrap();
+    let state = target
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    app.lock().pending = Some(pending);
+    mock.hold_code
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let task = tokio::spawn({
+        let client = browser.client.clone();
+        let target = url(&app, &format!("callback?code=old&state={state}"));
+        async move { client.get(target).send().await.unwrap() }
+    });
+    tokio::time::timeout(Duration::from_secs(5), mock.entered.notified())
+        .await
+        .unwrap();
+    browser.post("deslogar", "").await;
+    mock.release.notify_one();
+    assert_eq!(location(&task.await.unwrap()), "/desconectado");
+    assert!(app.lock().tokens.is_none() && link.latest().is_none());
+}
+
 /// Servidor de verdade numa porta livre; o Keycloak aponta para uma porta fechada.
 async fn start() -> (Arc<App>, reqwest::Client) {
     let listener = bind().await.unwrap();

@@ -467,6 +467,35 @@ impl Agent {
     pub fn owner_key(&self) -> Result<String, AgentError> {
         Ok(self.auth()?.owner)
     }
+    /// Logout só sem participação ou pendências. Não apaga a fila nem altera a prova.
+    pub async fn sign_out_if_idle(&self) -> Result<(), AgentError> {
+        let _control = self.heartbeat_lock.lock().await;
+        let _events = self.flush_lock.lock().await;
+        let _prints = self.print_lock.lock().await;
+        let mut state = self.state.lock().await;
+        let mut auth = self.auth.lock().map_err(|_| AgentError::Login)?;
+        if state.authorized || state.resumed || state.context.as_ref().is_some_and(|ctx| !ctx.ended)
+        {
+            return Err(AgentError::Pending);
+        }
+        if let Some(current) = auth.as_ref()
+            && state
+                .queue
+                .has_login_dependencies(&current.owner, self.api.origin())?
+        {
+            return Err(AgentError::Pending);
+        }
+        *auth = None;
+        state.owner = None;
+        state.context = None;
+        state.signer = None;
+        state.proof = None;
+        state.clock = None;
+        state.blacklist = None;
+        state.previous = GENESIS_HMAC.into();
+        self.release_update();
+        Ok(())
+    }
     fn invalidate_login(&self, attempt: &Auth) {
         if let Ok(mut current) = self.auth.lock()
             && let Some(current) = current.as_mut()
@@ -487,6 +516,11 @@ impl Agent {
         let _control = self.heartbeat_lock.lock().await;
         // Publicar a reserva antes da RPC: abrange pedido pendente e aprovação,
         // mesmo se a procura da release falhar ou a trava da página expirar.
+        // O token obtido antes da trava pode ter sido removido pelo logout.
+        let auth = self.online_auth()?;
+        if auth.owner != expected_owner {
+            return Err(AgentError::Login);
+        }
         self.reserve_update()?;
         let response = self
             .api
@@ -1250,6 +1284,97 @@ fn object(value: Value) -> Result<serde_json::Map<String, Value>, AgentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn logout_agent() -> Arc<Agent> {
+        let path = std::env::temp_dir().join(format!("argos-agent-logout-{}", Uuid::new_v4()));
+        let agent = Agent::open(Api::new("http://127.0.0.1:9/api/v1").unwrap(), &path).unwrap();
+        agent
+            .set_token(
+                "synthetic-owner",
+                Secret::new("synthetic-token".into()),
+                SystemTime::now() + Duration::from_secs(60),
+            )
+            .unwrap();
+        agent
+    }
+
+    #[tokio::test]
+    async fn logout_checks_restored_connections_even_before_the_first_heartbeat() {
+        let agent = logout_agent();
+        let connection = Uuid::new_v4();
+        {
+            let mut state = agent.state.lock().await;
+            state
+                .queue
+                .enroll(
+                    "synthetic-owner",
+                    agent.api.origin(),
+                    "synthetic-windows",
+                    &EnrollmentResponse {
+                        participation_id: Uuid::new_v4(),
+                        connection_id: connection,
+                        status: ParticipationStatus::Pending,
+                    },
+                )
+                .unwrap();
+            assert!(state.context.is_none());
+        }
+        assert!(matches!(
+            agent.sign_out_if_idle().await,
+            Err(AgentError::Pending)
+        ));
+        assert_eq!(agent.owner_key().unwrap(), "synthetic-owner");
+        {
+            let state = agent.state.lock().await;
+            let mut context = state
+                .queue
+                .restore("synthetic-owner", agent.api.origin())
+                .unwrap()
+                .unwrap();
+            context.ended = true;
+            state.queue.save_context(&context).unwrap();
+        }
+        agent.sign_out_if_idle().await.unwrap();
+        assert!(agent.owner_key().is_err());
+        let state = agent.state.lock().await;
+        assert!(
+            state
+                .queue
+                .restore("synthetic-owner", agent.api.origin())
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(state.queue.last_sequence(connection).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn logout_invalidates_enrollment_waiting_for_the_control_lock() {
+        let agent = logout_agent();
+        let control = agent.heartbeat_lock.lock().await;
+        let mut logout = tokio::spawn({
+            let agent = Arc::clone(&agent);
+            async move { agent.sign_out_if_idle().await }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut logout)
+                .await
+                .is_err()
+        );
+        let enrollment = tokio::spawn({
+            let agent = Arc::clone(&agent);
+            async move {
+                let request:EnrollmentRequest = serde_json::from_value(json!({"code":"K7M2QX","notice_accepted_at":"2026-01-01T00:00:00Z",
+                "computer_id_hash":"a".repeat(64),"hostname":"synthetic","windows_user":"synthetic","os":"Windows synthetic",
+                "initial_state":{"programs":[],"browser_extensions":[],"vscode_extensions":[],"monitors":[],"network":{"interfaces":[]},"proxy":{"enabled":false}}})).unwrap();
+                agent.enroll(&request).await
+            }
+        });
+        tokio::task::yield_now().await;
+        drop(control);
+        logout.await.unwrap().unwrap();
+        assert!(matches!(enrollment.await.unwrap(), Err(AgentError::Login)));
+    }
+
     #[test]
     fn rpc_uncertainty_uses_different_bounds_for_occurrence_and_deadline() {
         let received = Instant::now();

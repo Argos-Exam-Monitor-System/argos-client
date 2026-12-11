@@ -166,6 +166,26 @@ impl Queue {
             print_limit: PRINTS_LIMIT,
         })
     }
+    /// Verificação somente leitura: trocar de conta não pode abandonar uma conexão
+    /// aberta nem pendências de uma conexão anterior do mesmo dono.
+    pub fn has_login_dependencies(&self, owner: &str, api: &str) -> Result<bool, QueueError> {
+        let mut statement = self
+            .db
+            .prepare("SELECT context FROM stream_state WHERE owner=? AND api_origin=?")?;
+        let rows = statement.query_map(params![owner, api], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            let context: Context =
+                serde_json::from_str(&row?).map_err(|_| QueueError::Inconsistent)?;
+            if !context.ended
+                || self.counts(context.connection_id)?.1 > 0
+                || self.print_counts(context.connection_id)?[0] > 0
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn restore(&self, owner: &str, api: &str) -> Result<Option<Context>, QueueError> {
         let raw:Option<String>=self.db.query_row("SELECT context FROM stream_state WHERE owner=? AND api_origin=? ORDER BY rowid DESC LIMIT 1",params![owner,api],|r|r.get(0)).optional()?;
         raw.map(|s| serde_json::from_str(&s).map_err(|_| QueueError::Inconsistent))
@@ -630,6 +650,26 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap()
+    }
+
+    #[test]
+    fn logout_waits_for_pending_events_and_prints_even_on_an_ended_connection() {
+        let (mut queue, connection, _) = queue();
+        let (print, _) = alert(&mut queue, connection, 100);
+        end(&queue);
+        let dependencies = |queue: &Queue| {
+            queue
+                .has_login_dependencies("synthetic-owner", "http://127.0.0.1/api/v1/")
+                .unwrap()
+        };
+        assert!(dependencies(&queue));
+        let pending = queue.pending(connection).unwrap();
+        queue.confirm(connection, &pending).unwrap();
+        assert!(dependencies(&queue));
+        queue.settle_print(print, PrintState::Received).unwrap();
+        assert!(!dependencies(&queue));
+        assert_eq!(queue.last_sequence(connection).unwrap(), 1);
+        assert_eq!(queue.counts(connection).unwrap().0, 1);
     }
 
     #[test]

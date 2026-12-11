@@ -95,6 +95,41 @@ a:hover {
    font-weight: 500;
 }
 
+.logout-form {
+   margin-top: 8px;
+}
+
+.logout-button {
+   font: inherit;
+   color: var(--tinta);
+   background: transparent;
+   border: 1px solid var(--tinta-suave);
+   border-radius: 8px;
+   padding: 5px 14px;
+   cursor: pointer;
+}
+
+.logout-button:hover:not(:disabled) {
+   background: var(--superficie);
+}
+
+.logout-button:focus-visible {
+   outline: 3px solid var(--laranja);
+   outline-offset: 2px;
+}
+
+.logout-button:disabled {
+   opacity: .55;
+   cursor: not-allowed;
+}
+
+.logout-help {
+   max-width: 220px;
+   margin-top: 4px;
+   font-size: 12px;
+   line-height: 16px;
+}
+
 /* Etapas: a atual leva o ponto laranja da pupila. */
 ol.steps {
    margin: 0;

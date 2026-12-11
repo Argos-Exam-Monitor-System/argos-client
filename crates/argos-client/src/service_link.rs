@@ -43,6 +43,7 @@ pub struct LinkError(pub String);
 pub trait ServiceLink: Send + Sync {
     /// Entrega (ou substitui) o token do aluno. Nunca grava em disco.
     fn deliver_token(&self, handoff: TokenHandoff) -> Result<(), LinkError>;
+    fn clear_token(&self);
 }
 
 /// Entrega em memória, no mesmo processo, até o serviço existir (T32).
@@ -63,6 +64,13 @@ impl InProcessLink {
 }
 
 impl ServiceLink for InProcessLink {
+    fn clear_token(&self) {
+        *self
+            .latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
     fn deliver_token(&self, handoff: TokenHandoff) -> Result<(), LinkError> {
         let mut latest = self
             .latest
