@@ -17,7 +17,12 @@
 <div class="wordmark">{% include "brand/argos-logo.svg" %}</div>
 <div class="tagline">Monitoramento de provas</div>
 </div>
-{% if let Some(name) = f.name %}<div class="who"><span class="who-name">{{ name }}</span>{% if let Some(matricula) = f.matricula %}<span class="who-id">matrícula {{ matricula }}</span>{% endif %}</div>{% endif %}
+{% if let Some(name) = f.name %}<div class="who"><span class="who-name">{{ name }}</span>{% if let Some(matricula) = f.matricula %}<span class="who-id">matrícula {{ matricula }}</span>{% endif %}
+<form method="post" action="{{ f.base }}deslogar" class="logout-form">
+<button class="logout-button" type="submit"{% if !f.can_logout %} disabled aria-describedby="logout-help"{% endif %}>Deslogar</button>
+</form>
+{% if !f.can_logout %}<span class="logout-help" id="logout-help">Indisponível durante o ingresso ou a participação.</span>{% endif %}
+</div>{% endif %}
 </header>
 <ol class="steps" aria-label="Etapas">
 {% for (label, state) in f.steps() %}<li class="{{ state }}"{% if state == "now" %} aria-current="step"{% endif %}><span class="dot" aria-hidden="true"></span>{{ label }}</li>

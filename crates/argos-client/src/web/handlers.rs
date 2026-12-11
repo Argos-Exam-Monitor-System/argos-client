@@ -7,7 +7,7 @@ use axum::Router;
 use axum::extract::{Form, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::Deserialize;
 
 use super::{App, BASE, ICON_PATH, pages};
@@ -19,6 +19,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route(BASE, get(entry))
         .route("/login", get(start_login))
+        .route("/deslogar", post(sign_out))
+        .route("/desconectado", get(signed_out))
         .route("/aviso", get(show_notice).post(answer_notice))
         .route("/codigo", get(show_code).post(submit_code))
         .route("/status", get(show_status))
@@ -33,7 +35,11 @@ async fn entry(State(app): State<Arc<App>>) -> Response {
         return app.go("login");
     }
     match state.phase() {
-        Phase::SignedOut => app.go("login"),
+        Phase::SignedOut => app.go(if app.lock().signed_out {
+            "desconectado"
+        } else {
+            "login"
+        }),
         Phase::Notice | Phase::NoticeRefused => app.go("aviso"),
         Phase::Code => app.go("codigo"),
         Phase::Waiting | Phase::InExam => app.go("status"),
@@ -42,15 +48,114 @@ async fn entry(State(app): State<Arc<App>>) -> Response {
 
 async fn start_login(State(app): State<Arc<App>>) -> Response {
     let mut inner = app.lock();
+    if inner.signing_out {
+        drop(inner);
+        return app.go("desconectado");
+    }
     let signed_in = inner.state.phase() != Phase::SignedOut && !inner.state.login_expired();
     if signed_in {
         drop(inner);
         return app.go("");
     }
-    let pending = app.login.start();
+    let pending = if inner.signed_out {
+        app.login.start_interactive(true)
+    } else {
+        app.login.start()
+    };
     let url = pending.url().to_string();
     inner.pending = Some(pending);
+    inner.auth_generation = uuid::Uuid::new_v4();
     Redirect::to(&url).into_response()
+}
+
+async fn signed_out(State(app): State<Arc<App>>) -> Response {
+    let inner = app.lock();
+    if !inner.signed_out {
+        drop(inner);
+        return app.go("");
+    }
+    let message = if inner.signing_out {
+        "A saída está em andamento. Aguarde e atualize esta página."
+    } else if inner.revoke_failed {
+        "Você saiu deste cliente. Não foi possível confirmar a revogação do login no servidor. Ao entrar novamente, escolha a conta correta."
+    } else {
+        "Você saiu deste cliente. Para continuar, entre com a conta que deseja usar. A sessão do SUAP pode continuar aberta no navegador."
+    };
+    app.page(&inner, |ctx| {
+        pages::message(
+            ctx,
+            Phase::SignedOut,
+            "Você deslogou do ARGOS",
+            message,
+            (!inner.signing_out).then_some(("/login", "Entrar com outra conta")),
+        )
+    })
+    .into_response()
+}
+
+async fn sign_out(State(app): State<Arc<App>>) -> Response {
+    let _change = app.auth_change.lock().await;
+    {
+        let mut inner = app.lock();
+        if inner.signed_out && inner.state.phase() == Phase::SignedOut {
+            drop(inner);
+            return app.go("desconectado");
+        }
+        if inner.enrolling
+            || inner.leaving
+            || inner.signing_out
+            || !matches!(
+                inner.state.phase(),
+                Phase::Notice | Phase::NoticeRefused | Phase::Code
+            )
+        {
+            return logout_refused(&app, &inner);
+        }
+        inner.signing_out = true;
+    }
+    let _signing_out = SigningOutGuard(Arc::clone(&app));
+    if let Some(backend) = app.backend()
+        && backend.agent.sign_out_if_idle().await.is_err()
+    {
+        let mut inner = app.lock();
+        inner.signing_out = false;
+        return logout_refused(&app, &inner);
+    }
+    // Não aguardar rede antes de invalidar o login e suas tentativas antigas.
+    let tokens = {
+        let mut inner = app.lock();
+        inner.auth_generation = uuid::Uuid::new_v4();
+        inner.pending = None;
+        inner.identity = None;
+        inner.state = crate::session::ClientState::new();
+        inner.signed_out = true;
+        inner.revoke_failed = true;
+        app.link.clear_token();
+        inner.tokens.take()
+    };
+    let revoked = match tokens {
+        Some(tokens) => app.login.revoke(&app.http, &tokens).await,
+        None => true,
+    };
+    {
+        let mut inner = app.lock();
+        inner.signing_out = false;
+        inner.revoke_failed = !revoked;
+    }
+    app.go("desconectado")
+}
+
+/// Uma requisição cancelada não deixa a interface bloqueada em “saída em andamento”.
+struct SigningOutGuard(Arc<App>);
+impl Drop for SigningOutGuard {
+    fn drop(&mut self) {
+        self.0.lock().signing_out = false;
+    }
+}
+
+fn logout_refused(app: &App, inner: &super::Inner) -> Response {
+    (StatusCode::CONFLICT, app.page(inner, |ctx| pages::message(ctx, inner.state.phase(),
+        "Não é possível deslogar agora", "Há um ingresso, uma participação ou dados pendentes. Conclua a participação e a sincronização antes de trocar de conta.", Some(("/", "Voltar"))))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -89,7 +194,10 @@ async fn callback(State(app): State<Arc<App>>, Query(params): Query<CallbackPara
         );
     };
     // Em duas linhas para soltar o mutex antes do `else`, que trava de novo em `fail`.
-    let pending = app.lock().pending.take();
+    let (pending, generation) = {
+        let mut inner = app.lock();
+        (inner.pending.take(), inner.auth_generation)
+    };
     let Some(pending) = pending else {
         return fail(
             StatusCode::BAD_REQUEST,
@@ -98,8 +206,12 @@ async fn callback(State(app): State<Arc<App>>, Query(params): Query<CallbackPara
     };
     match pending.finish(&app.login, &app.http, &code, &state).await {
         Ok(tokens) => {
-            app.store_tokens(tokens);
-            app.go("")
+            let _change = app.auth_change.lock().await;
+            if app.store_tokens(tokens, generation) {
+                app.go("")
+            } else {
+                app.go("desconectado")
+            }
         }
         Err(LoginError::StateMismatch) => fail(
             StatusCode::BAD_REQUEST,
@@ -179,6 +291,10 @@ impl Drop for EnrollingGuard {
 async fn submit_code(State(app): State<Arc<App>>, Form(form): Form<CodeForm>) -> Response {
     let (code, accepted) = {
         let mut inner = app.lock();
+        if inner.signing_out {
+            drop(inner);
+            return app.go("desconectado");
+        }
         match inner.state.validate_enrollment_code(&form.codigo) {
             Ok(code) => {
                 if inner.enrolling {
