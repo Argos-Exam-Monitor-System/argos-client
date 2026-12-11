@@ -24,6 +24,7 @@ pub struct PageContext<'a> {
     pub base: &'a str,
     pub identity: Option<&'a Identity>,
     pub login_expired: bool,
+    pub can_logout: bool,
 }
 
 /// Dados do layout comum (`base.html`).
@@ -33,6 +34,7 @@ struct Frame<'a> {
     name: Option<&'a str>,
     matricula: Option<&'a str>,
     login_expired: bool,
+    can_logout: bool,
     /// Etapa destacada no topo, de 1 a 4.
     step: usize,
     refresh_secs: Option<u32>,
@@ -46,6 +48,7 @@ impl<'a> Frame<'a> {
             name: ctx.identity.map(Identity::display_name),
             matricula: ctx.identity.and_then(|id| id.matricula.as_deref()),
             login_expired: ctx.login_expired,
+            can_logout: ctx.can_logout,
             step: step_of(phase),
             refresh_secs: None,
         }
@@ -204,6 +207,7 @@ mod tests {
             base: "/s/tok/",
             identity,
             login_expired: false,
+            can_logout: true,
         }
     }
 

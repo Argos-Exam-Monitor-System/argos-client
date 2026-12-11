@@ -179,6 +179,12 @@ páginas. Uma URL copiada da barra de endereço abre a página "Abra pelo ícone
 O login fica guardado só na memória do cliente; fechar o cliente pede um novo login. O navegador
 pode entrar sem pedir a senha se a sessão do Keycloak ainda estiver aberta nele.
 
+Para trocar de conta antes de pedir ingresso, use **Deslogar**, abaixo do nome e da
+matrícula. O cliente limpa o login e mostra **Entrar com outra conta**; a próxima
+entrada exige interação e um novo aceite do aviso. A ação fica bloqueada durante
+o ingresso, uma participação pendente ou a prova e quando houver dados pendentes
+vinculados ao login. A sessão do SUAP pode continuar aberta no navegador.
+
 ## Fila e ensaio integrado da T24
 
 O núcleo em `argos-client/src/agent/` usa uma fila SQLite com contador transacional separado

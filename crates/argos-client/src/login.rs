@@ -45,6 +45,7 @@ pub enum LoginError {
 #[derive(Debug, Clone)]
 pub struct LoginConfig {
     client: OidcClient,
+    revoke_url: String,
 }
 
 impl LoginConfig {
@@ -64,23 +65,56 @@ impl LoginConfig {
                 "{issuer}/protocol/openid-connect/token"
             ))?)
             .set_redirect_uri(RedirectUrl::new(redirect.to_string())?);
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            revoke_url: format!("{issuer}/protocol/openid-connect/revoke"),
+        })
     }
 
     /// Começa um login: gera o `state` e o PKCE e devolve a URL para abrir no navegador.
     pub fn start(&self) -> PendingLogin {
+        self.start_interactive(false)
+    }
+
+    pub fn start_interactive(&self, force_login: bool) -> PendingLogin {
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-        let (url, state) = self
+        let request = self
             .client
             .authorize_url(CsrfToken::new_random)
             .add_scope(Scope::new("openid".to_string()))
-            .set_pkce_challenge(challenge)
-            .url();
+            .set_pkce_challenge(challenge);
+        let (url, state) = if force_login {
+            request.add_extra_param("prompt", "login").url()
+        } else {
+            request.url()
+        };
         PendingLogin {
             url: url.to_string(),
             state,
             verifier,
         }
+    }
+
+    /// Revogação OAuth2 padrão; segredos só no corpo, nunca na URL ou nos erros.
+    pub async fn revoke(&self, http: &Http, tokens: &Tokens) -> bool {
+        let Some(refresh) = &tokens.refresh else {
+            return true;
+        };
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id", CLIENT_ID)
+            .append_pair("token_type_hint", "refresh_token")
+            .append_pair("token", refresh.secret())
+            .finish();
+        http.0
+            .post(&self.revoke_url)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(body)
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success())
     }
 
     /// Troca o refresh token por tokens novos. Falhou: o token venceu e não renovou (PT-PD-14).
